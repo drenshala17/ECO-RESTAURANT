@@ -3,6 +3,7 @@
 import type { FormEvent } from "react";
 import { useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 
 type StaffRole = "Kuzhinieri" | "Pronari";
 
@@ -49,6 +50,7 @@ function isStaffLoginResponse(value: unknown): value is StaffLoginResponse {
 }
 
 export default function KycStafit() {
+  const router = useRouter();
   const [selectedRole, setSelectedRole] = useState<StaffRole | null>(null);
   const [loginError, setLoginError] = useState("");
   const [loginMessage, setLoginMessage] = useState("");
@@ -93,10 +95,13 @@ export default function KycStafit() {
         return;
       }
 
-      const authenticatedRole =
-        result.staff.role === "chef" ? "Kuzhinieri" : "Pronari";
+      if (result.staff.role === "chef") {
+        router.replace("/staf/kuzhinier");
+        return;
+      }
+
       setLoginMessage(
-        `Kyçja u krye si ${authenticatedRole} (${result.staff.display_name}). Paneli i stafit nuk është implementuar ende.`,
+        `Kyçja u krye si Pronari (${result.staff.display_name}). Paneli i stafit nuk është implementuar ende.`,
       );
       setIsStaffLoggedIn(true);
     } catch {
