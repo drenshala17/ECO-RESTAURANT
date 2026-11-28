@@ -18,7 +18,44 @@ Open [http://localhost:3000](http://localhost:3000) with your browser to see the
 
 You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
 
+## Staff accounts
+
+Staff accounts are provisioned by an administrator, not through public registration. From the project directory, run:
+
+```bash
+npm run staff:create
+```
+
+The command reads `DATABASE_URL` from the local Next.js environment, prompts for the staff details, and asks for the password twice without echoing it. It stores only a bcrypt hash and creates the active `staff_profiles` row together with the user. Choose `chef` or `owner`; the staff login checks the selected role against the role stored in `users`.
+
 This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+
+## Web Push notifications
+
+Generate a VAPID key pair from the project directory:
+
+```bash
+npx web-push generate-vapid-keys
+```
+
+Add the generated values to the ignored `.env.local` file:
+
+```text
+NEXT_PUBLIC_VAPID_PUBLIC_KEY=<generated public key>
+VAPID_PRIVATE_KEY=<generated private key>
+VAPID_SUBJECT=mailto:<your contact email>
+```
+
+Keep `VAPID_PRIVATE_KEY` secret and never commit it. In Vercel, add the same three
+variables under **Project Settings → Environment Variables**; only the public key
+uses the `NEXT_PUBLIC_` prefix. Use the same key pair in every deployment so
+existing device subscriptions remain valid.
+
+Before enabling notifications, apply
+[`database/migrations/20261128_push_subscriptions.sql`](./database/migrations/20261128_push_subscriptions.sql)
+to the database. The migration is not run automatically by the application.
+On iPhone, open the site in Safari, use **Add to Home Screen**, launch the
+installed app, and then tap **Aktivizo njoftimet** to request permission.
 
 ## Learn More
 

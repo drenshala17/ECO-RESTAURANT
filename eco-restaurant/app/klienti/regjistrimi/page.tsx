@@ -1,73 +1,28 @@
 "use client";
 
-import { FormEvent, useState } from "react";
 import Link from "next/link";
-
-type FormFields = {
-  emri: string;
-  mbiemri: string;
-  email: string;
-  fjalekalimi: string;
-  konfirmimi: string;
-};
-
-type FormErrors = Partial<Record<keyof FormFields, string>>;
-
-const initialForm: FormFields = {
-  emri: "",
-  mbiemri: "",
-  email: "",
-  fjalekalimi: "",
-  konfirmimi: "",
-};
+import { useRouter } from "next/navigation";
+import {
+  type RegistrationFields,
+  useClientRegistration,
+} from "@/lib/use-client-registration";
 
 export default function RegjistrimiKlientit() {
-  const [form, setForm] = useState<FormFields>(initialForm);
-  const [errors, setErrors] = useState<FormErrors>({});
-  const [isSubmitted, setIsSubmitted] = useState(false);
-
-  function handleChange(field: keyof FormFields, value: string) {
-    setForm((currentForm) => ({ ...currentForm, [field]: value }));
-    setErrors((currentErrors) => ({ ...currentErrors, [field]: undefined }));
-    setIsSubmitted(false);
-  }
-
-  function validateForm() {
-    const nextErrors: FormErrors = {};
-
-    if (!form.emri.trim()) {
-      nextErrors.emri = "Ju lutemi shkruani emrin.";
+  const router = useRouter();
+  const {
+    form,
+    errors,
+    submissionMessage,
+    submissionStatus,
+    isSubmitting,
+    handleChange,
+    handleSubmit,
+  } = useClientRegistration(() => {
+    const dishId = new URLSearchParams(window.location.search).get("dish");
+    if (dishId) {
+      router.replace(`/?dish=${encodeURIComponent(dishId)}`);
     }
-
-    if (!form.mbiemri.trim()) {
-      nextErrors.mbiemri = "Ju lutemi shkruani mbiemrin.";
-    }
-
-    if (!form.email.trim()) {
-      nextErrors.email = "Ju lutemi shkruani email-in.";
-    } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email)) {
-      nextErrors.email = "Ju lutemi vendosni një email të vlefshëm.";
-    }
-
-    if (!form.fjalekalimi) {
-      nextErrors.fjalekalimi = "Ju lutemi vendosni një fjalëkalim.";
-    }
-
-    if (!form.konfirmimi) {
-      nextErrors.konfirmimi = "Ju lutemi konfirmoni fjalëkalimin.";
-    } else if (form.fjalekalimi !== form.konfirmimi) {
-      nextErrors.konfirmimi = "Fjalëkalimet nuk përputhen.";
-    }
-
-    return nextErrors;
-  }
-
-  function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const nextErrors = validateForm();
-    setErrors(nextErrors);
-    setIsSubmitted(Object.keys(nextErrors).length === 0);
-  }
+  });
 
   return (
     <main className="relative flex min-h-screen flex-1 items-center justify-center overflow-hidden px-5 py-10 sm:px-8">
@@ -142,20 +97,25 @@ export default function RegjistrimiKlientit() {
               onChange={(value) => handleChange("konfirmimi", value)}
             />
 
-            {isSubmitted && (
+            {submissionMessage && (
               <p
                 role="status"
-                className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800"
+                className={`rounded-xl border px-4 py-3 text-sm ${
+                  submissionStatus === "success"
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                    : "border-red-200 bg-red-50 text-red-800"
+                }`}
               >
-                Të dhënat janë të vlefshme. Regjistrimi do të aktivizohet së shpejti.
+                {submissionMessage}
               </p>
             )}
 
             <button
               type="submit"
-              className="w-full rounded-xl bg-slate-900 px-5 py-3.5 text-sm font-semibold text-white transition hover:bg-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:ring-offset-2"
+              disabled={isSubmitting}
+              className="w-full rounded-xl bg-slate-900 px-5 py-3.5 text-sm font-semibold text-white transition hover:bg-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-70"
             >
-              Regjistrohu
+              {isSubmitting ? "Duke u regjistruar..." : "Regjistrohu"}
             </button>
           </form>
 
@@ -172,7 +132,7 @@ export default function RegjistrimiKlientit() {
 }
 
 type FormFieldProps = {
-  id: keyof FormFields;
+  id: keyof RegistrationFields;
   label: string;
   type?: "text" | "email" | "password";
   value: string;

@@ -1,0 +1,327 @@
+import { NextResponse, type NextRequest } from "next/server";
+import { executeQuery } from "@/lib/db";
+import {
+  findAndRenewStaffSession,
+  getStaffSessionToken,
+  type StaffSessionUser,
+} from "@/lib/client-session";
+import {
+  sendOrderStatusPush,
+  type OrderPushResult,
+} from "@/lib/web-push";
+
+type OrderStatus =
+  | "pending"
+  | "confirmed"
+  | "preparing"
+  | "ready"
+  | "completed"
+  | "cancelled";
+
+type NextOrderStatus = "confirmed" | "preparing" | "ready" | "completed";
+
+type OrderItem = {
+  dishName: string;
+  quantity: number;
+  unitPrice: string;
+};
+
+type OrderRow = {
+  id: string;
+  client_name: string;
+  status: OrderStatus;
+  total_amount: string;
+  created_at: string;
+  items_json: string;
+};
+
+type UpdatedOrderRow = {
+  id: string;
+  client_id: string;
+  status: OrderStatus;
+};
+
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const previousStatusByNext: Record<NextOrderStatus, OrderStatus> = {
+  confirmed: "pending",
+  preparing: "confirmed",
+  ready: "preparing",
+  completed: "ready",
+};
+
+function isNextOrderStatus(value: unknown): value is NextOrderStatus {
+  return (
+    typeof value === "string" &&
+    Object.hasOwn(previousStatusByNext, value)
+  );
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function jsonResponse(
+  body: Record<string, unknown>,
+  status: number,
+): NextResponse {
+  return NextResponse.json(body, {
+    status,
+    headers: { "Cache-Control": "no-store" },
+  });
+}
+
+async function authorizeChef(
+  request: NextRequest,
+): Promise<
+  | { staff: StaffSessionUser; response: null }
+  | { staff: null; response: NextResponse }
+> {
+  const token = getStaffSessionToken(request);
+  if (!token) {
+    return {
+      staff: null,
+      response: jsonResponse(
+        { success: false, error: "Duhet të kyçeni si kuzhinier." },
+        401,
+      ),
+    };
+  }
+
+  let staff: StaffSessionUser | null;
+  try {
+    staff = await findAndRenewStaffSession(token);
+  } catch (error) {
+    console.error("Gabim gjatë verifikimit të sesionit të kuzhinierit:", error);
+    return {
+      staff: null,
+      response: jsonResponse(
+        { success: false, error: "Sesioni nuk mund të verifikohej." },
+        500,
+      ),
+    };
+  }
+
+  if (!staff) {
+    return {
+      staff: null,
+      response: jsonResponse(
+        { success: false, error: "Sesioni është i pavlefshëm ose ka skaduar." },
+        401,
+      ),
+    };
+  }
+
+  if (staff.role !== "chef") {
+    return {
+      staff: null,
+      response: jsonResponse(
+        { success: false, error: "Vetëm kuzhinierët mund të menaxhojnë porositë." },
+        403,
+      ),
+    };
+  }
+
+  return { staff, response: null };
+}
+
+function parseOrderItems(itemsJson: string): OrderItem[] {
+  const items: unknown = JSON.parse(itemsJson);
+  if (!Array.isArray(items)) {
+    throw new Error("Përgjigjja e artikujve të porosisë nuk është listë.");
+  }
+
+  return items.map((item) => {
+    if (
+      !isRecord(item) ||
+      typeof item.dishName !== "string" ||
+      typeof item.quantity !== "number" ||
+      typeof item.unitPrice !== "string"
+    ) {
+      throw new Error("Të dhënat e një artikulli të porosisë janë të pavlefshme.");
+    }
+
+    return {
+      dishName: item.dishName,
+      quantity: item.quantity,
+      unitPrice: item.unitPrice,
+    };
+  });
+}
+
+export async function GET(request: NextRequest) {
+  const authorization = await authorizeChef(request);
+  if (authorization.response) {
+    return authorization.response;
+  }
+
+  try {
+    const orders = await executeQuery<OrderRow>(
+      `SELECT
+         orders.id::text AS id,
+         CONCAT_WS(' ', users.first_name, users.last_name) AS client_name,
+         orders.status::text AS status,
+         orders.total_amount::text AS total_amount,
+         orders.created_at::text AS created_at,
+         COALESCE(
+           (
+             SELECT json_agg(
+               json_build_object(
+                 'dishName', order_items.dish_name,
+                 'quantity', order_items.quantity,
+                 'unitPrice', order_items.unit_price::text
+               )
+               ORDER BY order_items.created_at, order_items.id
+             )::text
+             FROM order_items
+             WHERE order_items.order_id = orders.id
+           ),
+           '[]'
+         ) AS items_json
+       FROM orders
+       INNER JOIN users ON users.id = orders.client_id
+       ORDER BY orders.created_at DESC`,
+    );
+
+    return jsonResponse(
+      {
+        success: true,
+        orders: orders.map((order) => ({
+          id: order.id,
+          clientName: order.client_name,
+          items: parseOrderItems(order.items_json),
+          totalAmount: order.total_amount,
+          createdAt: order.created_at,
+          status: order.status,
+        })),
+      },
+      200,
+    );
+  } catch (error) {
+    console.error("Gabim gjatë leximit të porosive për kuzhinierin:", error);
+    return jsonResponse(
+      { success: false, error: "Porositë nuk mund të ngarkoheshin." },
+      500,
+    );
+  }
+}
+
+export async function PATCH(request: NextRequest) {
+  const authorization = await authorizeChef(request);
+  if (authorization.response) {
+    return authorization.response;
+  }
+
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse(
+      { success: false, error: "Kërkesa duhet të përmbajë JSON të vlefshëm." },
+      400,
+    );
+  }
+
+  if (
+    !isRecord(body) ||
+    Object.keys(body).length !== 2 ||
+    !Object.hasOwn(body, "orderId") ||
+    !Object.hasOwn(body, "status")
+  ) {
+    return jsonResponse(
+      { success: false, error: "Dërgoni vetëm UUID-në e porosisë dhe statusin e ri." },
+      400,
+    );
+  }
+
+  const orderId = body.orderId;
+  const nextStatus = body.status;
+  if (
+    typeof orderId !== "string" ||
+    !UUID_PATTERN.test(orderId) ||
+    !isNextOrderStatus(nextStatus)
+  ) {
+    return jsonResponse(
+      { success: false, error: "UUID-ja e porosisë ose statusi është i pavlefshëm." },
+      400,
+    );
+  }
+
+  const expectedPreviousStatus = previousStatusByNext[nextStatus];
+
+  try {
+    const updatedOrders = await executeQuery<UpdatedOrderRow>(
+      `UPDATE orders
+       SET status = $2::order_status,
+           updated_at = NOW()
+       WHERE id = $1::uuid
+         AND status = $3::order_status
+       RETURNING id::text AS id,
+                 client_id::text AS client_id,
+                 status::text AS status`,
+      [orderId, nextStatus, expectedPreviousStatus],
+    );
+    const updatedOrder = updatedOrders[0];
+
+    if (!updatedOrder) {
+      const existingOrders = await executeQuery<{ id: string }>(
+        "SELECT id::text AS id FROM orders WHERE id = $1::uuid LIMIT 1",
+        [orderId],
+      );
+
+      if (!existingOrders[0]) {
+        return jsonResponse(
+          { success: false, error: "Porosia nuk u gjet." },
+          404,
+        );
+      }
+
+      return jsonResponse(
+        {
+          success: false,
+          error: "Statusi i porosisë ka ndryshuar ose kalimi nuk lejohet.",
+        },
+        409,
+      );
+    }
+
+    let notificationWarning: string | null = null;
+    let pushResult: OrderPushResult | null = null;
+    try {
+      pushResult = await sendOrderStatusPush(
+        updatedOrder.client_id,
+        updatedOrder.id,
+        nextStatus,
+      );
+      if (pushResult.failed > 0) {
+        notificationWarning =
+          "Statusi u ruajt, por disa njoftime nuk u dërguan.";
+      }
+    } catch (error) {
+      console.error(
+        "Statusi u ruajt, por njoftimet e porosisë nuk u dërguan:",
+        error,
+      );
+      notificationWarning =
+        "Statusi u ruajt, por njoftimet nuk mund të dërgoheshin.";
+    }
+
+    return jsonResponse(
+      {
+        success: true,
+        orderId: updatedOrder.id,
+        status: updatedOrder.status,
+        ...(pushResult ? { notifications: pushResult } : {}),
+        ...(notificationWarning ? { notificationWarning } : {}),
+      },
+      200,
+    );
+  } catch (error) {
+    console.error("Gabim gjatë ndryshimit të statusit të porosisë:", error);
+    return jsonResponse(
+      { success: false, error: "Statusi i porosisë nuk mund të ndryshohej." },
+      500,
+    );
+  }
+}

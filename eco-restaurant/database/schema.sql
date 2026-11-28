@@ -50,13 +50,11 @@ CREATE TABLE food_categories (
 CREATE TABLE dishes (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   category_id UUID NOT NULL REFERENCES food_categories(id) ON DELETE RESTRICT,
-  name VARCHAR(200) NOT NULL,
+  name VARCHAR NOT NULL,
   description TEXT,
-  price DECIMAL(10, 2) NOT NULL CHECK (price >= 0),
+  price DECIMAL(10, 2) CHECK (price >= 0),
   image_url TEXT,
-  is_available BOOLEAN NOT NULL DEFAULT TRUE,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  slug VARCHAR(100)
 );
 
 CREATE TABLE orders (
@@ -89,6 +87,9 @@ CREATE INDEX sessions_expires_at_idx
 
 CREATE INDEX dishes_category_id_idx
   ON dishes (category_id);
+
+CREATE UNIQUE INDEX dishes_slug_unique_idx
+  ON dishes (slug);
 
 CREATE INDEX orders_client_id_idx
   ON orders (client_id);

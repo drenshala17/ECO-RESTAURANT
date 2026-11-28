@@ -6,6 +6,15 @@ import Link from "next/link";
 
 type StaffRole = "Kuzhinieri" | "Pronari";
 
+type StaffLoginResponse = {
+  success: boolean;
+  error?: string;
+  staff?: {
+    role: "chef" | "owner";
+    display_name: string;
+  };
+};
+
 const staffRoles: {
   name: StaffRole;
   description: string;
@@ -23,11 +32,112 @@ const staffRoles: {
   },
 ];
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isStaffLoginResponse(value: unknown): value is StaffLoginResponse {
+  return (
+    isRecord(value) &&
+    typeof value.success === "boolean" &&
+    (value.error === undefined || typeof value.error === "string") &&
+    (value.staff === undefined ||
+      (isRecord(value.staff) &&
+        (value.staff.role === "chef" || value.staff.role === "owner") &&
+        typeof value.staff.display_name === "string"))
+  );
+}
+
 export default function KycStafit() {
   const [selectedRole, setSelectedRole] = useState<StaffRole | null>(null);
+  const [loginError, setLoginError] = useState("");
+  const [loginMessage, setLoginMessage] = useState("");
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isStaffLoggedIn, setIsStaffLoggedIn] = useState(false);
 
-  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+  async function handleSubmit(
+    event: FormEvent<HTMLFormElement>,
+    role: StaffRole,
+  ) {
     event.preventDefault();
+    setLoginError("");
+    setLoginMessage("");
+    setIsSubmitting(true);
+
+    const formData = new FormData(event.currentTarget);
+    const expectedRole = role === "Kuzhinieri" ? "chef" : "owner";
+
+    try {
+      const response = await fetch("/api/staf/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: formData.get("email"),
+          fjalekalimi: formData.get("fjalekalimi"),
+          expectedRole,
+        }),
+      });
+      const result: unknown = await response.json();
+
+      if (
+        !response.ok ||
+        !isStaffLoginResponse(result) ||
+        !result.success ||
+        !result.staff
+      ) {
+        setLoginError(
+          isStaffLoginResponse(result) && result.error
+            ? result.error
+            : "Kyçja e stafit nuk mund të përfundohej.",
+        );
+        return;
+      }
+
+      const authenticatedRole =
+        result.staff.role === "chef" ? "Kuzhinieri" : "Pronari";
+      setLoginMessage(
+        `Kyçja u krye si ${authenticatedRole} (${result.staff.display_name}). Paneli i stafit nuk është implementuar ende.`,
+      );
+      setIsStaffLoggedIn(true);
+    } catch {
+      setLoginError(
+        "Nuk u arrit të kontaktohej serveri. Ju lutemi provoni përsëri.",
+      );
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  async function handleLogout() {
+    setLoginError("");
+    setIsSubmitting(true);
+
+    try {
+      const response = await fetch("/api/staf/logout", { method: "POST" });
+      const result: unknown = await response.json();
+
+      if (
+        !response.ok ||
+        !isRecord(result) ||
+        result.success !== true
+      ) {
+        setLoginError(
+          isRecord(result) && typeof result.error === "string"
+            ? result.error
+            : "Dalja nga sesioni i stafit dështoi.",
+        );
+        return;
+      }
+
+      setIsStaffLoggedIn(false);
+      setLoginMessage("Sesioni i stafit u mbyll.");
+    } catch {
+      setLoginError(
+        "Nuk u arrit të kontaktohej serveri. Ju lutemi provoni përsëri.",
+      );
+    } finally {
+      setIsSubmitting(false);
+    }
   }
 
   return (
@@ -51,8 +161,17 @@ export default function KycStafit() {
           {selectedRole ? (
             <LoginForm
               role={selectedRole}
-              onBack={() => setSelectedRole(null)}
+              onBack={() => {
+                setSelectedRole(null);
+                setLoginError("");
+                setLoginMessage("");
+              }}
               onSubmit={handleSubmit}
+              error={loginError}
+              message={loginMessage}
+              isSubmitting={isSubmitting}
+              isLoggedIn={isStaffLoggedIn}
+              onLogout={handleLogout}
             />
           ) : (
             <>
@@ -120,20 +239,35 @@ function LoginForm({
   role,
   onBack,
   onSubmit,
+  error,
+  message,
+  isSubmitting,
+  isLoggedIn,
+  onLogout,
 }: {
   role: StaffRole;
   onBack: () => void;
-  onSubmit: (event: FormEvent<HTMLFormElement>) => void;
+  onSubmit: (
+    event: FormEvent<HTMLFormElement>,
+    role: StaffRole,
+  ) => Promise<void>;
+  error: string;
+  message: string;
+  isSubmitting: boolean;
+  isLoggedIn: boolean;
+  onLogout: () => Promise<void>;
 }) {
   return (
     <>
-      <button
-        type="button"
-        onClick={onBack}
-        className="mb-7 text-sm text-[#a9a39a] transition hover:text-[#c6a15b]"
-      >
-        ← Ndrysho rolin
-      </button>
+      {!isLoggedIn && (
+        <button
+          type="button"
+          onClick={onBack}
+          className="mb-7 text-sm text-[#a9a39a] transition hover:text-[#c6a15b]"
+        >
+          ← Ndrysho rolin
+        </button>
+      )}
 
       <div className="mb-8 text-center">
         <p className="mb-3 text-xs font-semibold uppercase tracking-[0.3em] text-[#c6a15b]">
@@ -143,47 +277,84 @@ function LoginForm({
           Kyçu si {role.toLowerCase()}
         </h1>
         <p className="mt-3 text-sm leading-6 text-[#a9a39a]">
-          Shkruani të dhënat tuaja për të vazhduar.
+          {isLoggedIn
+            ? "Sesioni juaj i stafit është aktiv."
+            : "Shkruani të dhënat tuaja për të vazhduar."}
         </p>
       </div>
 
-      <form onSubmit={onSubmit} className="space-y-5">
-        <div>
-          <label htmlFor="email" className="mb-2 block text-sm font-medium text-[#d8d0c3]">
-            Email
-          </label>
-          <input
-            id="email"
-            name="email"
-            type="email"
-            required
-            className="w-full rounded-xl border border-[#4b4439] bg-[#11100e] px-4 py-3 text-sm text-[#f5efe4] outline-none transition placeholder:text-[#6f6960] focus:border-[#c6a15b] focus:ring-2 focus:ring-[#c6a15b]/20"
-          />
-        </div>
-
-        <div>
-          <label
-            htmlFor="fjalekalimi"
-            className="mb-2 block text-sm font-medium text-[#d8d0c3]"
-          >
-            Fjalëkalimi
-          </label>
-          <input
-            id="fjalekalimi"
-            name="fjalekalimi"
-            type="password"
-            required
-            className="w-full rounded-xl border border-[#4b4439] bg-[#11100e] px-4 py-3 text-sm text-[#f5efe4] outline-none transition placeholder:text-[#6f6960] focus:border-[#c6a15b] focus:ring-2 focus:ring-[#c6a15b]/20"
-          />
-        </div>
-
-        <button
-          type="submit"
-          className="w-full rounded-xl bg-[#c6a15b] px-5 py-3.5 text-sm font-semibold text-[#11100e] transition hover:bg-[#d8b976] focus:outline-none focus:ring-2 focus:ring-[#c6a15b] focus:ring-offset-2 focus:ring-offset-[#1a1815]"
+      {error && (
+        <p
+          role="alert"
+          className="mb-5 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-200"
         >
-          Kyçu
+          {error}
+        </p>
+      )}
+
+      {message && (
+        <p
+          role="status"
+          className="mb-5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-200"
+        >
+          {message}
+        </p>
+      )}
+
+      {!isLoggedIn && (
+        <form
+          onSubmit={(event) => void onSubmit(event, role)}
+          className="space-y-5"
+        >
+          <div>
+            <label htmlFor="email" className="mb-2 block text-sm font-medium text-[#d8d0c3]">
+              Email
+            </label>
+            <input
+              id="email"
+              name="email"
+              type="email"
+              required
+              className="w-full rounded-xl border border-[#4b4439] bg-[#11100e] px-4 py-3 text-sm text-[#f5efe4] outline-none transition placeholder:text-[#6f6960] focus:border-[#c6a15b] focus:ring-2 focus:ring-[#c6a15b]/20"
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor="fjalekalimi"
+              className="mb-2 block text-sm font-medium text-[#d8d0c3]"
+            >
+              Fjalëkalimi
+            </label>
+            <input
+              id="fjalekalimi"
+              name="fjalekalimi"
+              type="password"
+              required
+              className="w-full rounded-xl border border-[#4b4439] bg-[#11100e] px-4 py-3 text-sm text-[#f5efe4] outline-none transition placeholder:text-[#6f6960] focus:border-[#c6a15b] focus:ring-2 focus:ring-[#c6a15b]/20"
+            />
+          </div>
+
+          <button
+            type="submit"
+            disabled={isSubmitting}
+            className="w-full rounded-xl bg-[#c6a15b] px-5 py-3.5 text-sm font-semibold text-[#11100e] transition hover:bg-[#d8b976] focus:outline-none focus:ring-2 focus:ring-[#c6a15b] focus:ring-offset-2 focus:ring-offset-[#1a1815] disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {isSubmitting ? "Duke u kyçur..." : "Kyçu"}
+          </button>
+        </form>
+      )}
+
+      {isLoggedIn && (
+        <button
+          type="button"
+          onClick={() => void onLogout()}
+          disabled={isSubmitting}
+          className="w-full rounded-xl border border-[#c6a15b] px-5 py-3.5 text-sm font-semibold text-[#c6a15b] transition hover:bg-[#c6a15b] hover:text-[#11100e] disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {isSubmitting ? "Duke dalë..." : "Dil"}
         </button>
-      </form>
+      )}
     </>
   );
 }

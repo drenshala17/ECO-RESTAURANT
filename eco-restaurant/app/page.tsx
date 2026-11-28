@@ -1,100 +1,328 @@
 "use client";
 
-import { type FormEvent, useState } from "react";
+import { Suspense, type FormEvent, useEffect, useState } from "react";
 import Link from "next/link";
-
-type Category = "Të gjitha" | "Antipasta" | "Pjata kryesore" | "Ëmbëlsira";
+import { useSearchParams } from "next/navigation";
+import { useClientRegistration } from "@/lib/use-client-registration";
+import { useClientSession } from "@/lib/use-client-session";
+import PushNotifications from "@/app/push-notifications";
 
 type Dish = {
+  id: string;
+  slug: string | null;
   name: string;
-  description: string;
-  price: string;
-  category: Exclude<Category, "Të gjitha">;
-  image: string;
+  description: string | null;
+  price: string | null;
+  category: string;
+  image: string | null;
   imageAlt: string;
 };
 
-const categories: Category[] = [
-  "Të gjitha",
-  "Antipasta",
-  "Pjata kryesore",
-  "Ëmbëlsira",
-];
+type MenuApiDish = {
+  id: string;
+  slug: string | null;
+  name: string;
+  description: string | null;
+  price: string | number | null;
+  image_url: string | null;
+  category_name: string;
+};
 
-const dishes: Dish[] = [
-  {
-    name: "Burrata me domate të pjekura",
-    description: "Burrata kremoze, domate të ëmbla dhe vaj borziloku.",
-    price: "12.50 €",
-    category: "Antipasta",
-    image:
-      "https://images.unsplash.com/photo-1608897013039-887f21d8c804?auto=format&fit=crop&w=900&q=85",
-    imageAlt: "Burrata me domate të freskëta",
-  },
-  {
-    name: "Karkaleca me agrume",
-    description: "Karkaleca të freskët, agrume dhe sallatë me kopër.",
-    price: "16.00 €",
-    category: "Antipasta",
-    image:
-      "https://images.unsplash.com/photo-1559339352-11d035aa65de?auto=format&fit=crop&w=900&q=85",
-    imageAlt: "Pjatë me karkaleca dhe agrume",
-  },
-  {
-    name: "Fileto viçi me trumzë",
-    description: "Fileto e pjekur në perfeksion me salcë vere të kuqe.",
-    price: "28.00 €",
-    category: "Pjata kryesore",
-    image:
-      "https://images.unsplash.com/photo-1546833999-b9f581a1996d?auto=format&fit=crop&w=900&q=85",
-    imageAlt: "Fileto viçi e servirur me perime",
-  },
-  {
-    name: "Risotto me kërpudha pylli",
-    description: "Oriz Carnaroli, kërpudha pylli dhe parmixhano i vjetëruar.",
-    price: "19.50 €",
-    category: "Pjata kryesore",
-    image:
-      "https://images.unsplash.com/photo-1476124369491-e7addf5db371?auto=format&fit=crop&w=900&q=85",
-    imageAlt: "Risotto kremoz me kërpudha",
-  },
-  {
-    name: "Salmon me barishte",
-    description: "Salmon i egër, pure bizeleje dhe salcë me limon.",
-    price: "24.00 €",
-    category: "Pjata kryesore",
-    image:
-      "https://images.unsplash.com/photo-1467003909585-2f8a72700288?auto=format&fit=crop&w=900&q=85",
-    imageAlt: "Fileto salmoni me garniturë",
-  },
-  {
-    name: "Tiramisu klasik",
-    description: "Krem mascarpone, kafe espresso dhe kakao e hidhur.",
-    price: "8.00 €",
-    category: "Ëmbëlsira",
-    image:
-      "https://images.unsplash.com/photo-1571877227200-a0d98ea607e9?auto=format&fit=crop&w=900&q=85",
-    imageAlt: "Tiramisu i servirur në gotë",
-  },
-];
+type MenuApiResponse = {
+  categories: string[];
+  dishes: MenuApiDish[];
+};
 
-export default function Home() {
-  const [selectedCategory, setSelectedCategory] = useState<Category>("Të gjitha");
-  const [selectedDish, setSelectedDish] = useState<Dish | null>(null);
-  const [authMode, setAuthMode] = useState<"login" | "register">("login");
+type OrderResult = {
+  orderId: string;
+  status: string;
+  totalAmount: string;
+};
 
-  const visibleDishes =
-    selectedCategory === "Të gjitha"
-      ? dishes
-      : dishes.filter((dish) => dish.category === selectedCategory);
+type ModalView =
+  | "closed"
+  | "options"
+  | "register"
+  | "login"
+  | "success"
+  | "error";
 
-  function handleOrder(dish: Dish) {
-    setSelectedDish(dish);
-    setAuthMode("login");
+const googleOAuthMessages: Record<string, string> = {
+  success: "Kyçja me Google u krye. Sesioni po verifikohet.",
+  linked: "Llogaria Google u lidh me llogarinë tuaj.",
+  account_exists:
+    "Ekziston tashmë një llogari me këtë email. Kyçuni fillimisht me email dhe fjalëkalim, pastaj nisni lidhjen e Google nga llogaria juaj. Llogaritë nuk bashkohen automatikisht.",
+  email_conflict:
+    "Email-i i Google i përket një llogarie tjetër ECO-RESTAURANT. Dilni dhe kyçuni te ajo llogari përpara se ta lidhni Google.",
+  link_required:
+    "Për të lidhur Google, kyçuni fillimisht në llogarinë tuaj ECO-RESTAURANT.",
+  conflict:
+    "Kjo llogari Google është lidhur me një përdorues tjetër ose llogaria juaj ka tashmë një Google të lidhur.",
+  cancelled: "Kyçja me Google u anulua.",
+  failed: "Kyçja me Google nuk u përfundua. Ju lutemi provoni përsëri.",
+};
+
+const allCategoriesLabel = "Të gjitha";
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function formatPrice(price: string | number | null): string | null {
+  if (price === null) {
+    return null;
   }
 
-  function handleDemoSubmit(event: FormEvent<HTMLFormElement>) {
+  const numericPrice = Number(price);
+  return Number.isFinite(numericPrice)
+    ? `${numericPrice.toFixed(2)} €`
+    : null;
+}
+
+export default function Home() {
+  return (
+    <Suspense fallback={<main className="min-h-screen bg-[#11100e]" />}>
+      <HomeContent />
+    </Suspense>
+  );
+}
+
+function HomeContent() {
+  const searchParams = useSearchParams();
+  const initialDishId = searchParams.get("dish");
+  const googleOAuthResult = searchParams.get("google_oauth");
+  const [dishes, setDishes] = useState<Dish[]>([]);
+  const [menuCategories, setMenuCategories] = useState<string[]>([]);
+  const [menuStatus, setMenuStatus] = useState<
+    "loading" | "ready" | "error"
+  >("loading");
+  const [menuRetryCount, setMenuRetryCount] = useState(0);
+  const [selectedCategory, setSelectedCategory] =
+    useState(allCategoriesLabel);
+  const [selectedDish, setSelectedDish] = useState<Dish | null>(null);
+  const [modalView, setModalView] = useState<ModalView>("closed");
+  const [quantity, setQuantity] = useState("1");
+  const [isSubmittingOrder, setIsSubmittingOrder] = useState(false);
+  const [requiresLogin, setRequiresLogin] = useState(false);
+  const [orderError, setOrderError] = useState("");
+  const [orderResult, setOrderResult] = useState<OrderResult | null>(null);
+  const [loginEmail, setLoginEmail] = useState("");
+  const [loginPassword, setLoginPassword] = useState("");
+  const [modalMessage, setModalMessage] = useState(
+    googleOAuthResult
+      ? (googleOAuthMessages[googleOAuthResult] ??
+        googleOAuthMessages.failed)
+      : "",
+  );
+  const [menuError, setMenuError] = useState("");
+  const clientSession = useClientSession();
+  const registration = useClientRegistration(() => {
+    setModalMessage(
+      "Llogaria u krijua me sukses. Nuk jeni kyçur automatikisht; kyçuni për të vazhduar.",
+    );
+    setModalView("success");
+  });
+
+  useEffect(() => {
+    const controller = new AbortController();
+
+    async function loadMenu() {
+      try {
+        const response = await fetch("/api/menu", {
+          cache: "no-store",
+          signal: controller.signal,
+        });
+
+        if (!response.ok) {
+          throw new Error("Menu API returned an unsuccessful response.");
+        }
+
+        const data = (await response.json()) as MenuApiResponse;
+        if (!Array.isArray(data.categories) || !Array.isArray(data.dishes)) {
+          throw new Error("Menu API returned an invalid response.");
+        }
+
+        const loadedDishes = data.dishes.map((dish) => ({
+          id: dish.id,
+          slug: dish.slug,
+          name: dish.name,
+          description: dish.description,
+          price: formatPrice(dish.price),
+          category: dish.category_name,
+          image: dish.image_url,
+          imageAlt: dish.name,
+        }));
+
+        setMenuCategories(data.categories);
+        setDishes(loadedDishes);
+        setMenuStatus("ready");
+        setMenuError("");
+
+        if (initialDishId) {
+          const initialDish =
+            loadedDishes.find(
+              (dish) => dish.id === initialDishId || dish.slug === initialDishId,
+            ) ?? null;
+
+          if (initialDish?.price) {
+            setSelectedDish(initialDish);
+            if (googleOAuthResult) {
+              setModalMessage(
+                googleOAuthMessages[googleOAuthResult] ??
+                  googleOAuthMessages.failed,
+              );
+              setModalView(
+                googleOAuthResult === "success" ||
+                  googleOAuthResult === "linked"
+                  ? "options"
+                  : "error",
+              );
+            } else {
+              setModalView("options");
+            }
+          }
+        }
+      } catch (error) {
+        if (controller.signal.aborted) {
+          return;
+        }
+
+        console.error("Gabim gjatë marrjes së menysë:", error);
+        setMenuError("Menuja nuk mund të ngarkohej. Provoni përsëri.");
+        setMenuStatus("error");
+      }
+    }
+
+    void loadMenu();
+
+    return () => controller.abort();
+  }, [googleOAuthResult, initialDishId, menuRetryCount]);
+
+  const categories = [
+    allCategoriesLabel,
+    ...menuCategories.filter((category) => category !== allCategoriesLabel),
+  ];
+  const visibleDishes =
+    selectedCategory === allCategoriesLabel
+      ? dishes
+      : dishes.filter((dish) => dish.category === selectedCategory);
+  const parsedQuantity = Number(quantity);
+  const isValidQuantity =
+    Number.isInteger(parsedQuantity) &&
+    parsedQuantity >= 1 &&
+    parsedQuantity <= 100;
+
+  function handleOrder(dish: Dish) {
+    if (dish.price === null) {
+      return;
+    }
+
+    setQuantity("1");
+    setRequiresLogin(false);
+    setOrderError("");
+    setOrderResult(null);
+    setModalMessage("");
+    setSelectedDish(dish);
+    setModalView("options");
+  }
+
+  function getGoogleOAuthHref(
+    dishId: string,
+    intent: "login" | "link",
+  ) {
+    const parameters = new URLSearchParams({ dish: dishId });
+    if (intent === "link") {
+      parameters.set("intent", "link");
+    }
+
+    return `/api/auth/google?${parameters.toString()}`;
+  }
+
+  async function handleConfirmOrder() {
+    if (
+      !selectedDish ||
+      !clientSession.user ||
+      clientSession.user.role !== "client" ||
+      requiresLogin ||
+      !isValidQuantity ||
+      isSubmittingOrder
+    ) {
+      return;
+    }
+
+    setIsSubmittingOrder(true);
+    setOrderError("");
+
+    try {
+      const response = await fetch("/api/orders", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          dishId: selectedDish.id,
+          quantity: parsedQuantity,
+        }),
+      });
+
+      let result: unknown = null;
+      try {
+        result = await response.json();
+      } catch {
+        result = null;
+      }
+
+      if (response.status === 401) {
+        setRequiresLogin(true);
+        setOrderError(
+          "Sesioni ka skaduar. Kyçuni përsëri për të konfirmuar porosinë.",
+        );
+        setModalView("login");
+        return;
+      }
+
+      if (!response.ok) {
+        const message =
+          isRecord(result) && typeof result.error === "string"
+            ? result.error
+            : "Porosia nuk mund të dërgohej. Provoni përsëri.";
+        throw new Error(message);
+      }
+
+      if (
+        !isRecord(result) ||
+        result.success !== true ||
+        typeof result.orderId !== "string" ||
+        typeof result.status !== "string" ||
+        typeof result.totalAmount !== "string"
+      ) {
+        throw new Error("Përgjigjja për porosinë nuk ishte e vlefshme.");
+      }
+
+      setOrderResult({
+        orderId: result.orderId,
+        status: result.status,
+        totalAmount: result.totalAmount,
+      });
+      setModalView("success");
+    } catch (error) {
+      setOrderError(
+        error instanceof Error
+          ? error.message
+          : "Porosia nuk mund të dërgohej. Provoni përsëri.",
+      );
+    } finally {
+      setIsSubmittingOrder(false);
+    }
+  }
+
+  async function handleLoginSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    setOrderError("");
+    const success = await clientSession.login(loginEmail, loginPassword);
+    if (success) {
+      setRequiresLogin(false);
+      setModalMessage("Kyçja u krye me sukses. Sesioni juaj është aktiv.");
+      setModalView("options");
+    }
   }
 
   return (
@@ -109,9 +337,31 @@ export default function Home() {
               ECO-RESTAURANT
             </span>
           </Link>
-          <span className="hidden text-xs uppercase tracking-[0.25em] text-[#a9a39a] sm:block">
-            Kuzhinë e zgjedhur
-          </span>
+          <div className="flex items-center gap-4">
+            <span className="hidden text-xs uppercase tracking-[0.25em] text-[#a9a39a] sm:block">
+              Kuzhinë e zgjedhur
+            </span>
+            {clientSession.user && (
+              <div className="flex items-center gap-3 text-xs">
+                <span className="text-[#d8d0c3]">
+                  {clientSession.user.first_name}
+                </span>
+                {clientSession.user.role === "client" && (
+                  <PushNotifications />
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    void clientSession.logout();
+                  }}
+                  disabled={clientSession.isSubmitting}
+                  className="border border-[#c6a15b]/60 px-3 py-2 uppercase tracking-[0.12em] text-[#c6a15b] transition hover:bg-[#c6a15b] hover:text-[#11100e] disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {clientSession.isSubmitting ? "..." : "Dil"}
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </header>
 
@@ -176,44 +426,91 @@ export default function Home() {
           </div>
         </div>
 
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {visibleDishes.map((dish) => (
-            <article
-              key={dish.name}
-              className="group flex min-h-40 overflow-hidden rounded-2xl border border-[#3b3731] bg-[#1a1815] transition hover:border-[#c6a15b]/70"
+        {menuStatus === "loading" && (
+          <p className="text-sm text-[#a9a39a]" role="status">
+            Menuja po ngarkohet...
+          </p>
+        )}
+        {menuStatus === "error" && (
+          <div
+            className="flex flex-col items-start gap-4 rounded-xl border border-red-500/40 bg-red-950/30 p-5 text-sm text-red-200"
+            role="alert"
+          >
+            <p>{menuError}</p>
+            <button
+              type="button"
+              onClick={() => {
+                setMenuStatus("loading");
+                setMenuRetryCount((count) => count + 1);
+              }}
+              className="border border-[#c6a15b] px-4 py-2 text-xs font-semibold uppercase tracking-[0.14em] text-[#c6a15b] transition hover:bg-[#c6a15b] hover:text-[#11100e]"
             >
-              <div className="flex min-w-0 flex-1 flex-col justify-between p-4 sm:p-5">
-                <div>
-                  <span className="text-[9px] font-semibold uppercase tracking-[0.18em] text-[#c6a15b]">
-                    {dish.category}
+              Provo përsëri
+            </button>
+          </div>
+        )}
+        {menuStatus === "ready" && dishes.length === 0 && (
+          <p className="text-sm text-[#a9a39a]">
+            Nuk ka pjata të disponueshme për momentin.
+          </p>
+        )}
+        {menuStatus === "ready" &&
+          dishes.length > 0 &&
+          visibleDishes.length === 0 && (
+            <p className="text-sm text-[#a9a39a]">
+              Nuk ka pjata në këtë kategori.
+            </p>
+          )}
+
+        {menuStatus === "ready" && (
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {visibleDishes.map((dish) => (
+              <article
+                key={dish.id}
+                className="group flex min-h-40 overflow-hidden rounded-2xl border border-[#3b3731] bg-[#1a1815] transition hover:border-[#c6a15b]/70"
+              >
+                <div className="flex min-w-0 flex-1 flex-col justify-between p-4 sm:p-5">
+                  <div>
+                    <span className="text-[9px] font-semibold uppercase tracking-[0.18em] text-[#c6a15b]">
+                      {dish.category}
+                    </span>
+                    <h3 className="mt-2 text-lg font-medium leading-tight text-[#f5efe4]">
+                      {dish.name}
+                    </h3>
+                    <p className="mt-2 line-clamp-2 text-xs leading-5 text-[#a9a39a]">
+                      {dish.description}
+                    </p>
+                  </div>
+                  <span className="mt-4 text-sm font-semibold text-[#c6a15b]">
+                    {dish.price ?? "Çmimi nuk është caktuar"}
                   </span>
-                  <h3 className="mt-2 text-lg font-medium leading-tight text-[#f5efe4]">
-                    {dish.name}
-                  </h3>
-                  <p className="mt-2 line-clamp-2 text-xs leading-5 text-[#a9a39a]">
-                    {dish.description}
-                  </p>
+                  <button
+                    type="button"
+                    onClick={() => handleOrder(dish)}
+                    disabled={dish.price === null}
+                    className="mt-4 w-full rounded-lg border border-[#c6a15b] px-3 py-2 text-xs font-semibold uppercase tracking-[0.16em] text-[#c6a15b] transition hover:bg-[#c6a15b] hover:text-[#11100e] focus:outline-none focus:ring-2 focus:ring-[#c6a15b] focus:ring-offset-2 focus:ring-offset-[#1a1815] disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent disabled:hover:text-[#c6a15b]"
+                    aria-label={`Porosit ${dish.name}`}
+                  >
+                    Porosit
+                  </button>
                 </div>
-                <span className="mt-4 text-sm font-semibold text-[#c6a15b]">{dish.price}</span>
-                <button
-                  type="button"
-                  onClick={() => handleOrder(dish)}
-                  className="mt-4 w-full rounded-lg border border-[#c6a15b] px-3 py-2 text-xs font-semibold uppercase tracking-[0.16em] text-[#c6a15b] transition hover:bg-[#c6a15b] hover:text-[#11100e] focus:outline-none focus:ring-2 focus:ring-[#c6a15b] focus:ring-offset-2 focus:ring-offset-[#1a1815]"
-                  aria-label={`Porosit ${dish.name}`}
-                >
-                  Porosit
-                </button>
-              </div>
-              <div className="relative order-2 w-32 shrink-0 overflow-hidden bg-[#2a2722] sm:w-36">
-                <img
-                  src={dish.image}
-                  alt={dish.imageAlt}
-                  className="size-full object-cover transition duration-500 group-hover:scale-105"
-                />
-              </div>
-            </article>
-          ))}
-        </div>
+                <div className="relative order-2 w-32 shrink-0 overflow-hidden bg-[#2a2722] sm:w-36">
+                  {dish.image ? (
+                    <img
+                      src={dish.image}
+                      alt={dish.imageAlt}
+                      className="size-full object-cover transition duration-500 group-hover:scale-105"
+                    />
+                  ) : (
+                    <div className="flex size-full items-center justify-center p-3 text-center text-xs text-[#a9a39a]">
+                      Foto nuk është e disponueshme
+                    </div>
+                  )}
+                </div>
+              </article>
+            ))}
+          </div>
+        )}
       </section>
 
       <footer className="border-t border-[#c6a15b]/20 px-5 py-8 sm:px-8 lg:px-12">
@@ -230,11 +527,13 @@ export default function Home() {
         </div>
       </footer>
 
-      {selectedDish && (
+      {selectedDish &&
+        selectedDish.price !== null &&
+        modalView !== "closed" && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/75 px-4 py-6 backdrop-blur-sm sm:px-6"
           role="presentation"
-          onClick={() => setSelectedDish(null)}
+          onClick={() => setModalView("closed")}
         >
           <section
             className="relative my-auto w-full max-w-lg rounded-3xl border border-[#c6a15b]/40 bg-[#1a1815] p-6 shadow-2xl shadow-black/50 sm:p-9"
@@ -245,7 +544,7 @@ export default function Home() {
           >
             <button
               type="button"
-              onClick={() => setSelectedDish(null)}
+              onClick={() => setModalView("closed")}
               className="absolute right-5 top-5 flex size-9 items-center justify-center rounded-full border border-[#4b4439] text-lg text-[#a9a39a] transition hover:border-[#c6a15b] hover:text-[#c6a15b]"
               aria-label="Mbyll dritaren"
             >
@@ -262,58 +561,402 @@ export default function Home() {
               >
                 {selectedDish.name}
               </h2>
-              <p className="mt-2 text-sm text-[#a9a39a]">
-                Kyçu ose krijo një llogari për të vazhduar.
-              </p>
             </div>
 
-            <div className="mt-7 flex rounded-xl border border-[#4b4439] bg-[#11100e] p-1">
-              <button
-                type="button"
-                onClick={() => setAuthMode("login")}
-                className={`flex-1 rounded-lg px-3 py-2.5 text-xs font-semibold uppercase tracking-[0.14em] transition ${
-                  authMode === "login"
-                    ? "bg-[#c6a15b] text-[#11100e]"
-                    : "text-[#a9a39a] hover:text-[#c6a15b]"
-                }`}
-                aria-pressed={authMode === "login"}
-              >
-                Kyçu
-              </button>
-              <button
-                type="button"
-                onClick={() => setAuthMode("register")}
-                className={`flex-1 rounded-lg px-3 py-2.5 text-xs font-semibold uppercase tracking-[0.14em] transition ${
-                  authMode === "register"
-                    ? "bg-[#c6a15b] text-[#11100e]"
-                    : "text-[#a9a39a] hover:text-[#c6a15b]"
-                }`}
-                aria-pressed={authMode === "register"}
-              >
-                Regjistrohu
-              </button>
-            </div>
+            {modalView === "options" && (
+              <div className="mt-7 space-y-4">
+                {modalMessage && (
+                  <p
+                    role="status"
+                    className="rounded-xl border border-[#c6a15b]/40 bg-[#11100e] px-4 py-3 text-sm text-[#f5efe4]"
+                  >
+                    {modalMessage}
+                  </p>
+                )}
+                {orderError && (
+                  <p
+                    role="alert"
+                    className="rounded-xl border border-red-500/40 bg-red-950/40 px-4 py-3 text-sm text-red-200"
+                  >
+                    {orderError}
+                  </p>
+                )}
+                {clientSession.isCheckingSession &&
+                !clientSession.user &&
+                !requiresLogin ? (
+                  <p className="text-sm text-[#a9a39a]" role="status">
+                    Duke verifikuar sesionin...
+                  </p>
+                ) : clientSession.user && !requiresLogin ? (
+                  <>
+                    <p className="text-sm text-[#a9a39a]">
+                      Jeni kyçur si {clientSession.user.first_name}{" "}
+                      {clientSession.user.last_name}.
+                    </p>
+                    {clientSession.user.role === "client" ? (
+                      <>
+                        <div className="space-y-2">
+                          <label
+                            htmlFor="order-quantity"
+                            className="block text-xs font-medium uppercase tracking-[0.14em] text-[#d8d0c3]"
+                          >
+                            Sasia
+                          </label>
+                          <input
+                            id="order-quantity"
+                            type="number"
+                            min={1}
+                            max={100}
+                            step={1}
+                            value={quantity}
+                            onChange={(event) => {
+                              setQuantity(event.currentTarget.value);
+                              setOrderError("");
+                            }}
+                            aria-invalid={!isValidQuantity}
+                            className="w-full rounded-xl border border-[#5d5549] bg-[#11100e] px-4 py-3 text-sm text-[#f5efe4] outline-none transition focus:border-[#c6a15b]"
+                          />
+                          {!isValidQuantity && (
+                            <p className="text-xs text-red-200" role="alert">
+                              Sasia duhet të jetë numër i plotë nga 1 deri në 100.
+                            </p>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void handleConfirmOrder()}
+                          disabled={!isValidQuantity || isSubmittingOrder}
+                          className="w-full rounded-xl bg-[#c6a15b] px-5 py-3.5 text-sm font-semibold text-[#11100e] transition hover:bg-[#d8b976] disabled:cursor-not-allowed disabled:opacity-70"
+                        >
+                          {isSubmittingOrder
+                            ? "Duke dërguar porosinë..."
+                            : "Konfirmo porosinë"}
+                        </button>
+                      </>
+                    ) : (
+                      <p
+                        className="rounded-xl border border-red-500/40 bg-red-950/40 px-4 py-3 text-sm text-red-200"
+                        role="alert"
+                      >
+                        Vetëm klientët mund të bëjnë porosi.
+                      </p>
+                    )}
+                    {!clientSession.googleLinked && (
+                      <form
+                        action={getGoogleOAuthHref(selectedDish.id, "link")}
+                        method="post"
+                      >
+                        <button
+                          type="submit"
+                          className="w-full rounded-xl border border-[#c6a15b] px-4 py-3 text-xs font-semibold uppercase tracking-[0.14em] text-[#c6a15b] transition hover:bg-[#c6a15b] hover:text-[#11100e]"
+                        >
+                          Lidh llogarinë me Google
+                        </button>
+                      </form>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <p className="text-sm text-[#a9a39a]">
+                      Zgjidhni si dëshironi të vazhdoni.
+                    </p>
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <button
+                        type="button"
+                        onClick={() => setModalView("register")}
+                        className="rounded-xl border border-[#c6a15b] bg-[#c6a15b] px-4 py-3 text-xs font-semibold uppercase tracking-[0.14em] text-[#11100e] transition hover:bg-[#d8b976]"
+                      >
+                        Regjistrohu
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setModalView("login")}
+                        className="rounded-xl border border-[#c6a15b] px-4 py-3 text-xs font-semibold uppercase tracking-[0.14em] text-[#c6a15b] transition hover:bg-[#c6a15b] hover:text-[#11100e]"
+                      >
+                        Kyçu
+                      </button>
+                    </div>
+                    <a
+                      href={getGoogleOAuthHref(selectedDish.id, "login")}
+                      className="block w-full rounded-xl border border-[#c6a15b] px-4 py-3 text-center text-xs font-semibold uppercase tracking-[0.14em] text-[#c6a15b] transition hover:bg-[#c6a15b] hover:text-[#11100e]"
+                    >
+                      Vazhdo me Google
+                    </a>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setModalView("closed")}
+                  className="w-full pt-2 text-xs text-[#a9a39a] transition hover:text-[#c6a15b]"
+                >
+                  Kthehu te zgjedhja e ushqimit
+                </button>
+              </div>
+            )}
 
-            <form onSubmit={handleDemoSubmit} className="mt-7 space-y-4">
-              {authMode === "register" && (
-                <div className="grid gap-4 sm:grid-cols-2">
-                  <ModalField id="emri" label="Emri" />
-                  <ModalField id="mbiemri" label="Mbiemri" />
-                </div>
-              )}
-              <ModalField id="email" label="Email" type="email" />
-              <ModalField id="fjalekalimi" label="Fjalëkalimi" type="password" />
-              <button
-                type="submit"
-                className="w-full rounded-xl bg-[#c6a15b] px-5 py-3.5 text-sm font-semibold text-[#11100e] transition hover:bg-[#d8b976] focus:outline-none focus:ring-2 focus:ring-[#c6a15b] focus:ring-offset-2 focus:ring-offset-[#1a1815]"
-              >
-                {authMode === "login" ? "Kyçu" : "Regjistrohu"}
-              </button>
-            </form>
+            {modalView === "register" && (
+              <div className="mt-7">
+                <button
+                  type="button"
+                  onClick={() => setModalView("options")}
+                  className="mb-5 text-sm text-[#a9a39a] transition hover:text-[#c6a15b]"
+                >
+                  ← Kthehu te opsionet
+                </button>
+                <form
+                  onSubmit={registration.handleSubmit}
+                  noValidate
+                  className="space-y-4"
+                >
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <ModalField
+                      id="emri"
+                      label="Emri"
+                      value={registration.form.emri}
+                      error={registration.errors.emri}
+                      onChange={(value) => registration.handleChange("emri", value)}
+                    />
+                    <ModalField
+                      id="mbiemri"
+                      label="Mbiemri"
+                      value={registration.form.mbiemri}
+                      error={registration.errors.mbiemri}
+                      onChange={(value) => registration.handleChange("mbiemri", value)}
+                    />
+                  </div>
+                  <ModalField
+                    id="email"
+                    label="Email"
+                    type="email"
+                    value={registration.form.email}
+                    error={registration.errors.email}
+                    onChange={(value) => registration.handleChange("email", value)}
+                  />
+                  <ModalField
+                    id="fjalekalimi"
+                    label="Fjalëkalimi"
+                    type="password"
+                    value={registration.form.fjalekalimi}
+                    error={registration.errors.fjalekalimi}
+                    onChange={(value) =>
+                      registration.handleChange("fjalekalimi", value)
+                    }
+                  />
+                  <ModalField
+                    id="konfirmimi"
+                    label="Konfirmimi i fjalëkalimit"
+                    type="password"
+                    value={registration.form.konfirmimi}
+                    error={registration.errors.konfirmimi}
+                    onChange={(value) =>
+                      registration.handleChange("konfirmimi", value)
+                    }
+                  />
+                  {registration.submissionStatus === "error" &&
+                    registration.submissionMessage && (
+                    <p
+                      role="alert"
+                      className="rounded-xl border border-red-500/40 bg-red-950/40 px-4 py-3 text-sm text-red-200"
+                    >
+                      {registration.submissionMessage}
+                    </p>
+                  )}
+                  <button
+                    type="submit"
+                    disabled={registration.isSubmitting}
+                    className="w-full rounded-xl bg-[#c6a15b] px-5 py-3.5 text-sm font-semibold text-[#11100e] transition hover:bg-[#d8b976] disabled:cursor-not-allowed disabled:opacity-70"
+                  >
+                    {registration.isSubmitting
+                      ? "Duke u regjistruar..."
+                      : "Regjistrohu"}
+                  </button>
+                </form>
+                <button
+                  type="button"
+                  onClick={() => setModalView("login")}
+                  className="mt-5 w-full text-center text-xs text-[#a9a39a] transition hover:text-[#c6a15b]"
+                >
+                  Ke tashmë llogari? Kyçu
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setModalView("closed")}
+                  className="mt-3 w-full text-center text-xs text-[#a9a39a] transition hover:text-[#c6a15b]"
+                >
+                  Kthehu te zgjedhja e ushqimit
+                </button>
+              </div>
+            )}
 
-            <p className="mt-5 text-center text-xs leading-5 text-[#6f6960]">
-              Ky funksionalitet do të aktivizohet së shpejti.
-            </p>
+            {modalView === "login" && (
+              <div className="mt-7">
+                <button
+                  type="button"
+                  onClick={() => setModalView("options")}
+                  className="mb-5 text-sm text-[#a9a39a] transition hover:text-[#c6a15b]"
+                >
+                  ← Kthehu te opsionet
+                </button>
+                <form onSubmit={handleLoginSubmit} className="space-y-4">
+                  <ModalField
+                    id="login-email"
+                    label="Email"
+                    type="email"
+                    value={loginEmail}
+                    onChange={setLoginEmail}
+                  />
+                  <ModalField
+                    id="login-password"
+                    label="Fjalëkalimi"
+                    type="password"
+                    value={loginPassword}
+                    onChange={setLoginPassword}
+                  />
+                  {(orderError || clientSession.error) && (
+                    <p
+                      role="alert"
+                      className="rounded-xl border border-red-500/40 bg-red-950/40 px-4 py-3 text-sm text-red-200"
+                    >
+                      {orderError || clientSession.error}
+                    </p>
+                  )}
+                  <button
+                    type="submit"
+                    disabled={
+                      clientSession.isCheckingSession ||
+                      clientSession.isSubmitting
+                    }
+                    className="w-full rounded-xl bg-[#c6a15b] px-5 py-3.5 text-sm font-semibold text-[#11100e] transition hover:bg-[#d8b976] disabled:cursor-not-allowed disabled:opacity-70"
+                  >
+                    {clientSession.isCheckingSession
+                      ? "Duke kontrolluar sesionin..."
+                      : clientSession.isSubmitting
+                        ? "Duke u kyçur..."
+                        : "Kyçu"}
+                  </button>
+                </form>
+                <button
+                  type="button"
+                  onClick={() => setModalView("register")}
+                  className="mt-5 w-full text-center text-xs text-[#a9a39a] transition hover:text-[#c6a15b]"
+                >
+                  Nuk ke llogari? Regjistrohu
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setModalView("closed")}
+                  className="mt-3 w-full text-center text-xs text-[#a9a39a] transition hover:text-[#c6a15b]"
+                >
+                  Kthehu te zgjedhja e ushqimit
+                </button>
+              </div>
+            )}
+
+            {modalView === "success" && (
+              <div className="mt-7 space-y-5">
+                {orderResult ? (
+                  <>
+                    <p
+                      role="status"
+                      className="rounded-xl border border-[#c6a15b]/40 bg-[#11100e] px-4 py-4 text-sm leading-6 text-[#f5efe4]"
+                    >
+                      Porosia u regjistrua me sukses.
+                    </p>
+                    <dl className="space-y-3 rounded-xl border border-[#4b4439] bg-[#11100e] p-4 text-sm">
+                      <div>
+                        <dt className="text-xs uppercase tracking-[0.12em] text-[#a9a39a]">
+                          Numri i porosisë
+                        </dt>
+                        <dd className="mt-1 break-all font-mono text-[#f5efe4]">
+                          {orderResult.orderId}
+                        </dd>
+                      </div>
+                      <div className="flex justify-between gap-4">
+                        <dt className="text-[#a9a39a]">Statusi</dt>
+                        <dd className="text-[#f5efe4]">{orderResult.status}</dd>
+                      </div>
+                      <div className="flex justify-between gap-4">
+                        <dt className="text-[#a9a39a]">Totali</dt>
+                        <dd className="font-semibold text-[#c6a15b]">
+                          {formatPrice(orderResult.totalAmount) ??
+                            `${orderResult.totalAmount} €`}
+                        </dd>
+                      </div>
+                    </dl>
+                    <button
+                      type="button"
+                      onClick={() => setModalView("closed")}
+                      className="w-full rounded-xl border border-[#c6a15b] px-5 py-3 text-sm font-semibold text-[#c6a15b] transition hover:bg-[#c6a15b] hover:text-[#11100e]"
+                    >
+                      Kthehu te zgjedhja e ushqimit
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <p
+                      role="status"
+                      className="rounded-xl border border-[#c6a15b]/40 bg-[#11100e] px-4 py-4 text-sm leading-6 text-[#f5efe4]"
+                    >
+                      {modalMessage}
+                    </p>
+                    {!clientSession.user && (
+                      <button
+                        type="button"
+                        onClick={() => setModalView("login")}
+                        className="w-full rounded-xl bg-[#c6a15b] px-5 py-3 text-sm font-semibold text-[#11100e] transition hover:bg-[#d8b976]"
+                      >
+                        Kyçu për të vazhduar porosinë
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setModalView("closed")}
+                      className="w-full rounded-xl border border-[#c6a15b] px-5 py-3 text-sm font-semibold text-[#c6a15b] transition hover:bg-[#c6a15b] hover:text-[#11100e]"
+                    >
+                      Kthehu te zgjedhja e ushqimit
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+
+            {modalView === "error" && (
+              <div className="mt-7 space-y-4">
+                <p
+                  role="alert"
+                  className="rounded-xl border border-red-500/40 bg-red-950/40 px-4 py-3 text-sm leading-6 text-red-200"
+                >
+                  {modalMessage}
+                </p>
+                {(googleOAuthResult === "account_exists" ||
+                  googleOAuthResult === "link_required") && (
+                  <button
+                    type="button"
+                    onClick={() => setModalView("login")}
+                    className="w-full rounded-xl bg-[#c6a15b] px-5 py-3 text-sm font-semibold text-[#11100e] transition hover:bg-[#d8b976]"
+                  >
+                    Kyçu me email dhe fjalëkalim
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setModalMessage("");
+                    setModalView("options");
+                  }}
+                  className="w-full rounded-xl border border-[#c6a15b] px-5 py-3 text-sm font-semibold text-[#c6a15b] transition hover:bg-[#c6a15b] hover:text-[#11100e]"
+                >
+                  Kthehu te opsionet
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setModalView("closed")}
+                  className="w-full pt-1 text-xs text-[#a9a39a] transition hover:text-[#c6a15b]"
+                >
+                  Kthehu te zgjedhja e ushqimit
+                </button>
+              </div>
+            )}
           </section>
         </div>
       )}
@@ -325,11 +968,19 @@ function ModalField({
   id,
   label,
   type = "text",
+  value,
+  error,
+  onChange,
 }: {
   id: string;
   label: string;
   type?: "text" | "email" | "password";
+  value: string;
+  error?: string;
+  onChange: (value: string) => void;
 }) {
+  const errorId = `modal-${id}-error`;
+
   return (
     <div>
       <label htmlFor={`modal-${id}`} className="mb-2 block text-sm font-medium text-[#d8d0c3]">
@@ -339,9 +990,18 @@ function ModalField({
         id={`modal-${id}`}
         name={id}
         type={type}
+        value={value}
         required
+        aria-invalid={Boolean(error)}
+        aria-describedby={error ? errorId : undefined}
+        onChange={(event) => onChange(event.target.value)}
         className="w-full rounded-xl border border-[#4b4439] bg-[#11100e] px-4 py-3 text-sm text-[#f5efe4] outline-none transition placeholder:text-[#6f6960] focus:border-[#c6a15b] focus:ring-2 focus:ring-[#c6a15b]/20"
       />
+      {error && (
+        <p id={errorId} className="mt-2 text-sm text-red-300">
+          {error}
+        </p>
+      )}
     </div>
   );
 }
