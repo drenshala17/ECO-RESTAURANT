@@ -339,15 +339,30 @@ export default function PushNotifications() {
             : enableNotifications());
         }}
         disabled={isChecking || isCheckingPreference || isSubmitting}
-        className="border border-[#c6a15b]/60 px-3 py-2 text-[10px] uppercase tracking-[0.12em] text-[#c6a15b] transition hover:bg-[#c6a15b] hover:text-[#11100e] disabled:cursor-not-allowed disabled:opacity-50 sm:text-xs"
+        className="whitespace-nowrap border border-[#c6a15b]/60 px-2 py-2 text-[10px] uppercase tracking-[0.08em] text-[#c6a15b] transition hover:bg-[#c6a15b] hover:text-[#11100e] disabled:cursor-not-allowed disabled:opacity-50 sm:px-3 sm:text-xs sm:tracking-[0.12em]"
       >
         {isChecking || isCheckingPreference
           ? "..."
           : isSubmitting
-            ? "Duke ruajtur..."
+            ? (
+                <>
+                  <span className="sm:hidden">Ruhet...</span>
+                  <span className="hidden sm:inline">Duke ruajtur...</span>
+                </>
+              )
             : preference === true && isSubscribed
-              ? "Çaktivizo njoftimet"
-              : "Aktivizo njoftimet"}
+              ? (
+                  <>
+                    <span className="sm:hidden">Çaktivizo</span>
+                    <span className="hidden sm:inline">Çaktivizo njoftimet</span>
+                  </>
+                )
+              : (
+                  <>
+                    <span className="sm:hidden">Aktivizo</span>
+                    <span className="hidden sm:inline">Aktivizo njoftimet</span>
+                  </>
+                )}
       </button>
       {showPreferencePrompt && !isCheckingPreference && (
         <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 p-4">

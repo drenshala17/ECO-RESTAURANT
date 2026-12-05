@@ -491,69 +491,91 @@ function HomeContent() {
   return (
     <main className="min-h-screen bg-[#11100e] text-[#f5efe4]">
       <header className="border-b border-[#c6a15b]/20 bg-[#11100e]/95">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-5 py-5 sm:px-8 lg:px-12">
-          <Link href="/" className="flex items-center gap-3" aria-label="ECO-RESTAURANT">
-            <span className="flex size-10 items-center justify-center border border-[#c6a15b] text-lg font-semibold text-[#c6a15b]">
-              E
-            </span>
-            <span className="text-sm font-semibold tracking-[0.3em] text-[#f5efe4] sm:text-base">
-              ECO-RESTAURANT
-            </span>
-          </Link>
-          <div className="flex flex-wrap items-center justify-end gap-3">
-            <span className="hidden text-xs uppercase tracking-[0.25em] text-[#a9a39a] sm:block">
-              Kuzhinë e zgjedhur
-            </span>
-            {clientSession.user && (
-              <div className="flex flex-wrap items-center gap-2 text-xs">
-                <span className="text-[#d8d0c3]">
-                  {clientSession.user.first_name}
-                </span>
-                {clientSession.user.role === "client" && (
-                  <>
-                    <Link
-                      href="/klienti/porosite"
-                      className="whitespace-nowrap border border-[#c6a15b]/60 px-2 py-2 text-[#c6a15b] transition hover:bg-[#c6a15b] hover:text-[#11100e] sm:px-3"
-                    >
-                      Porositë e mia
-                    </Link>
-                    <ClientNotifications />
-                    <PushNotifications />
-                  </>
-                )}
+        <div className="mx-auto max-w-7xl px-4 py-4 sm:px-8 sm:py-5 lg:flex lg:items-center lg:justify-between lg:px-12">
+          <div className="flex items-center justify-between gap-3">
+            <Link
+              href="/"
+              className="flex min-w-0 items-center gap-2 sm:gap-3"
+              aria-label="ECO-RESTAURANT"
+            >
+              <span className="flex size-9 shrink-0 items-center justify-center border border-[#c6a15b] text-lg font-semibold text-[#c6a15b] sm:size-10">
+                E
+              </span>
+              <span className="truncate text-xs font-semibold tracking-[0.16em] text-[#f5efe4] sm:text-base sm:tracking-[0.3em]">
+                ECO-RESTAURANT
+              </span>
+            </Link>
+            <div className="flex shrink-0 items-center gap-3">
+              <span className="hidden text-xs uppercase tracking-[0.25em] text-[#a9a39a] sm:block">
+                Kuzhinë e zgjedhur
+              </span>
+              {clientSession.user && (
                 <button
                   type="button"
                   onClick={() => {
                     void clientSession.logout();
                   }}
                   disabled={clientSession.isSubmitting}
-                  className="border border-[#c6a15b]/60 px-3 py-2 uppercase tracking-[0.12em] text-[#c6a15b] transition hover:bg-[#c6a15b] hover:text-[#11100e] disabled:cursor-not-allowed disabled:opacity-50"
+                  className={`shrink-0 border border-[#c6a15b]/60 px-3 py-2 text-[10px] uppercase tracking-[0.12em] text-[#c6a15b] transition hover:bg-[#c6a15b] hover:text-[#11100e] disabled:cursor-not-allowed disabled:opacity-50 sm:text-xs ${
+                    clientSession.user.role === "client" ? "sm:hidden" : ""
+                  }`}
                 >
                   {clientSession.isSubmitting ? "..." : "Dil"}
                 </button>
-              </div>
-            )}
+              )}
+            </div>
           </div>
+          {clientSession.user?.role === "client" && (
+            <div className="mt-3 flex min-w-0 items-center justify-between gap-2 text-xs sm:justify-start sm:gap-3 lg:mt-0 lg:justify-end lg:gap-4">
+              <div className="flex min-w-0 flex-nowrap items-center gap-2 sm:gap-3">
+                <span
+                  className="max-w-14 truncate text-[#d8d0c3] sm:max-w-none"
+                  title={clientSession.user.first_name}
+                >
+                  {clientSession.user.first_name}
+                </span>
+                <Link
+                  href="/klienti/porosite"
+                  className="whitespace-nowrap border border-[#c6a15b]/60 px-2 py-2 text-[#c6a15b] transition hover:bg-[#c6a15b] hover:text-[#11100e] sm:px-3"
+                >
+                  <span className="sm:hidden">Porositë</span>
+                  <span className="hidden sm:inline">Porositë e mia</span>
+                </Link>
+                <ClientNotifications />
+                <PushNotifications />
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  void clientSession.logout();
+                }}
+                disabled={clientSession.isSubmitting}
+                className="hidden shrink-0 border border-[#c6a15b]/60 px-3 py-2 uppercase tracking-[0.12em] text-[#c6a15b] transition hover:bg-[#c6a15b] hover:text-[#11100e] disabled:cursor-not-allowed disabled:opacity-50 sm:block"
+              >
+                {clientSession.isSubmitting ? "..." : "Dil"}
+              </button>
+            </div>
+          )}
         </div>
       </header>
 
       <section className="relative overflow-hidden border-b border-[#c6a15b]/20">
         <div className="absolute inset-0 bg-[radial-gradient(circle_at_top_right,_rgba(198,161,91,0.18),_transparent_40%),radial-gradient(circle_at_bottom_left,_rgba(198,161,91,0.08),_transparent_35%)]" />
-        <div className="relative mx-auto max-w-7xl px-5 pb-20 pt-24 sm:px-8 sm:pb-28 sm:pt-32 lg:px-12">
-          <p className="mb-6 text-xs font-semibold uppercase tracking-[0.35em] text-[#c6a15b]">
+        <div className="relative mx-auto max-w-7xl px-4 pb-14 pt-16 sm:px-8 sm:pb-28 sm:pt-32 lg:px-12">
+          <p className="mb-4 text-xs font-semibold uppercase tracking-[0.3em] text-[#c6a15b] sm:mb-6 sm:tracking-[0.35em]">
             Shije që mbetet
           </p>
-          <h1 className="max-w-3xl text-5xl font-light leading-[1.05] tracking-tight text-[#f5efe4] sm:text-7xl">
+          <h1 className="max-w-3xl text-4xl font-light leading-[1.08] tracking-tight text-[#f5efe4] sm:text-7xl">
             Një përvojë e veçantë,
             <span className="block text-[#c6a15b]">në çdo pjatë.</span>
           </h1>
-          <p className="mt-7 max-w-xl text-base leading-7 text-[#a9a39a] sm:text-lg">
+          <p className="mt-5 max-w-xl text-sm leading-6 text-[#a9a39a] sm:mt-7 sm:text-lg sm:leading-7">
             Përbërës të zgjedhur, teknikë moderne dhe pasion për shijen.
             Mirë se vini në tryezën tonë.
           </p>
           <a
             href="#menuja"
-            className="mt-9 inline-flex items-center gap-3 border border-[#c6a15b] px-6 py-3 text-xs font-semibold uppercase tracking-[0.2em] text-[#c6a15b] transition hover:bg-[#c6a15b] hover:text-[#11100e]"
+            className="mt-7 inline-flex items-center gap-3 border border-[#c6a15b] px-5 py-3 text-[11px] font-semibold uppercase tracking-[0.18em] text-[#c6a15b] transition hover:bg-[#c6a15b] hover:text-[#11100e] sm:mt-9 sm:px-6 sm:text-xs sm:tracking-[0.2em]"
           >
             Shiko menunë
             <span aria-hidden="true">↓</span>
@@ -561,8 +583,8 @@ function HomeContent() {
         </div>
       </section>
 
-      <section id="menuja" className="mx-auto max-w-7xl px-5 py-16 sm:px-8 sm:py-20 lg:px-12">
-        <div className="mb-10 flex flex-col gap-6 sm:flex-row sm:items-end sm:justify-between">
+      <section id="menuja" className="mx-auto max-w-7xl px-4 py-12 sm:px-8 sm:py-20 lg:px-12">
+        <div className="mb-7 flex flex-col gap-4 lg:mb-10 lg:flex-row lg:items-end lg:justify-between lg:gap-6">
           <div>
             <p className="mb-3 text-xs font-semibold uppercase tracking-[0.3em] text-[#c6a15b]">
               Menuja jonë
@@ -572,9 +594,10 @@ function HomeContent() {
             </h2>
           </div>
           <div
-            className="flex flex-wrap gap-2"
+            className="flex min-w-0 max-w-full flex-nowrap gap-2 overflow-x-auto overscroll-x-contain pb-2 lg:flex-wrap lg:overflow-visible lg:pb-0 [&::-webkit-scrollbar]:hidden"
             role="group"
             aria-label="Kategoritë e ushqimeve"
+            style={{ scrollbarWidth: "none" }}
           >
             {categories.map((category) => {
               const isSelected = selectedCategory === category;
@@ -584,7 +607,7 @@ function HomeContent() {
                   key={category}
                   type="button"
                   onClick={() => setSelectedCategory(category)}
-                  className={`border px-4 py-2 text-xs font-medium transition ${
+                  className={`shrink-0 whitespace-nowrap border px-4 py-2 text-xs font-medium transition ${
                     isSelected
                       ? "border-[#c6a15b] bg-[#c6a15b] text-[#11100e]"
                       : "border-[#5d5549] text-[#a9a39a] hover:border-[#c6a15b] hover:text-[#c6a15b]"
