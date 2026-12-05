@@ -16,9 +16,13 @@ type OrderItem = {
   unitPrice: string;
 };
 
+type FulfillmentType = "standard" | "delivery";
+
 type KitchenOrder = {
   id: string;
+  orderNumber: string;
   clientName: string;
+  fulfillmentType: FulfillmentType;
   items: OrderItem[];
   totalAmount: string;
   createdAt: string;
@@ -46,6 +50,11 @@ const statusLabels: Record<OrderStatus, string> = {
   ready: "E gatshme",
   completed: "E përfunduar",
   cancelled: "E anuluar",
+};
+
+const fulfillmentTypeLabels: Record<FulfillmentType, string> = {
+  standard: "Marrje në lokal",
+  delivery: "Delivery",
 };
 
 const statusActions: Partial<
@@ -81,7 +90,10 @@ function isKitchenOrder(value: unknown): value is KitchenOrder {
   return (
     isRecord(value) &&
     typeof value.id === "string" &&
+    typeof value.orderNumber === "string" &&
     typeof value.clientName === "string" &&
+    (value.fulfillmentType === "standard" ||
+      value.fulfillmentType === "delivery") &&
     Array.isArray(value.items) &&
     value.items.every(isOrderItem) &&
     typeof value.totalAmount === "string" &&
@@ -327,15 +339,20 @@ export default function ChefOrdersPanel() {
                         <div className="flex flex-wrap items-start justify-between gap-3">
                           <div>
                             <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-[#c6a15b]">
-                              Porosia
+                              Numri i porosisë
                             </p>
-                            <p className="mt-1 break-all font-mono text-xs text-[#f5efe4]">
-                              {order.id}
+                            <p className="mt-1 font-mono text-sm text-[#f5efe4]">
+                              Porosia #{order.orderNumber}
                             </p>
                           </div>
-                          <span className="rounded-full border border-[#c6a15b]/40 px-3 py-1 text-xs text-[#c6a15b]">
-                            {statusLabels[order.status]}
-                          </span>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="rounded-full border border-[#c6a15b]/50 bg-[#c6a15b]/10 px-3 py-1 text-xs font-medium text-[#d8b976]">
+                              {fulfillmentTypeLabels[order.fulfillmentType]}
+                            </span>
+                            <span className="rounded-full border border-[#c6a15b]/40 px-3 py-1 text-xs text-[#c6a15b]">
+                              {statusLabels[order.status]}
+                            </span>
+                          </div>
                         </div>
 
                         <dl className="mt-4 grid gap-3 text-sm sm:grid-cols-2">

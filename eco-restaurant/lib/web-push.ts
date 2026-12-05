@@ -53,12 +53,25 @@ function configureVapid(): void {
 export async function sendOrderStatusPush(
   userId: string,
   orderId: string,
+  orderNumber: string,
   status: OrderStatus,
 ): Promise<OrderPushResult> {
+  const message = statusMessages[status];
+
+  await executeQuery(
+    `INSERT INTO order_notifications (user_id, order_id, status, message)
+     VALUES ($1::uuid, $2::uuid, $3::order_status, $4)
+     ON CONFLICT (order_id, status) DO NOTHING`,
+    [userId, orderId, status, message],
+  );
+
   const subscriptions = await executeQuery<PushSubscriptionRow>(
     `SELECT endpoint, p256dh, auth
-     FROM push_subscriptions
-     WHERE user_id = $1::uuid`,
+     FROM push_subscriptions AS subscriptions
+     INNER JOIN client_notification_preferences AS preferences
+       ON preferences.user_id = subscriptions.user_id
+      AND preferences.push_enabled = TRUE
+     WHERE subscriptions.user_id = $1::uuid`,
     [userId],
   );
 
@@ -70,8 +83,9 @@ export async function sendOrderStatusPush(
 
   const payload = JSON.stringify({
     title: "ECO-RESTAURANT",
-    body: statusMessages[status],
+    body: `Porosia #${orderNumber}: ${message}`,
     orderId,
+    orderNumber,
     status,
     url: "/",
   });

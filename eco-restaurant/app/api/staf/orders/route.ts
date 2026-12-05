@@ -26,9 +26,13 @@ type OrderItem = {
   unitPrice: string;
 };
 
+type FulfillmentType = "standard" | "delivery";
+
 type OrderRow = {
   id: string;
+  order_number: string;
   client_name: string;
+  fulfillment_type: FulfillmentType;
   status: OrderStatus;
   total_amount: string;
   created_at: string;
@@ -38,6 +42,7 @@ type OrderRow = {
 type UpdatedOrderRow = {
   id: string;
   client_id: string;
+  order_number: string;
   status: OrderStatus;
 };
 
@@ -160,7 +165,9 @@ export async function GET(request: NextRequest) {
     const orders = await executeQuery<OrderRow>(
       `SELECT
          orders.id::text AS id,
+         orders.order_number::text AS order_number,
          CONCAT_WS(' ', users.first_name, users.last_name) AS client_name,
+         orders.fulfillment_type::text AS fulfillment_type,
          orders.status::text AS status,
          orders.total_amount::text AS total_amount,
          orders.created_at::text AS created_at,
@@ -189,7 +196,9 @@ export async function GET(request: NextRequest) {
         success: true,
         orders: orders.map((order) => ({
           id: order.id,
+          orderNumber: order.order_number,
           clientName: order.client_name,
+          fulfillmentType: order.fulfillment_type,
           items: parseOrderItems(order.items_json),
           totalAmount: order.total_amount,
           createdAt: order.created_at,
@@ -259,6 +268,7 @@ export async function PATCH(request: NextRequest) {
          AND status = $3::order_status
        RETURNING id::text AS id,
                  client_id::text AS client_id,
+                 order_number::text AS order_number,
                  status::text AS status`,
       [orderId, nextStatus, expectedPreviousStatus],
     );
@@ -292,6 +302,7 @@ export async function PATCH(request: NextRequest) {
       pushResult = await sendOrderStatusPush(
         updatedOrder.client_id,
         updatedOrder.id,
+        updatedOrder.order_number,
         nextStatus,
       );
       if (pushResult.failed > 0) {

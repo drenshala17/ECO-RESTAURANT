@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useClientRegistration } from "@/lib/use-client-registration";
 import { useClientSession } from "@/lib/use-client-session";
+import ClientNotifications from "@/app/client-notifications";
 import PushNotifications from "@/app/push-notifications";
 
 type Dish = {
@@ -31,10 +32,18 @@ type MenuApiDish = {
 type MenuApiResponse = {
   categories: string[];
   dishes: MenuApiDish[];
+  deliveryEnabled: boolean;
 };
 
+type FavoriteState = {
+  userId: string;
+  dishIds: string[];
+};
+
+type FulfillmentType = "standard" | "delivery";
+
 type OrderResult = {
-  orderId: string;
+  orderNumber: string;
   status: string;
   totalAmount: string;
 };
@@ -63,6 +72,7 @@ const googleOAuthMessages: Record<string, string> = {
 };
 
 const allCategoriesLabel = "Të gjitha";
+const favoritesCategoryLabel = "Favoritet";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -93,6 +103,10 @@ function HomeContent() {
   const googleOAuthResult = searchParams.get("google_oauth");
   const [dishes, setDishes] = useState<Dish[]>([]);
   const [menuCategories, setMenuCategories] = useState<string[]>([]);
+  const [favoriteState, setFavoriteState] = useState<FavoriteState | null>(null);
+  const [favoriteError, setFavoriteError] = useState("");
+  const [pendingFavoriteIds, setPendingFavoriteIds] = useState<string[]>([]);
+  const [deliveryEnabled, setDeliveryEnabled] = useState(false);
   const [menuStatus, setMenuStatus] = useState<
     "loading" | "ready" | "error"
   >("loading");
@@ -102,6 +116,8 @@ function HomeContent() {
   const [selectedDish, setSelectedDish] = useState<Dish | null>(null);
   const [modalView, setModalView] = useState<ModalView>("closed");
   const [quantity, setQuantity] = useState("1");
+  const [fulfillmentType, setFulfillmentType] =
+    useState<FulfillmentType>("standard");
   const [isSubmittingOrder, setIsSubmittingOrder] = useState(false);
   const [requiresLogin, setRequiresLogin] = useState(false);
   const [orderError, setOrderError] = useState("");
@@ -116,6 +132,8 @@ function HomeContent() {
   );
   const [menuError, setMenuError] = useState("");
   const clientSession = useClientSession();
+  const clientUserId =
+    clientSession.user?.role === "client" ? clientSession.user.id : null;
   const registration = useClientRegistration(() => {
     setModalMessage(
       "Llogaria u krijua me sukses. Nuk jeni kyçur automatikisht; kyçuni për të vazhduar.",
@@ -138,7 +156,11 @@ function HomeContent() {
         }
 
         const data = (await response.json()) as MenuApiResponse;
-        if (!Array.isArray(data.categories) || !Array.isArray(data.dishes)) {
+        if (
+          !Array.isArray(data.categories) ||
+          !Array.isArray(data.dishes) ||
+          typeof data.deliveryEnabled !== "boolean"
+        ) {
           throw new Error("Menu API returned an invalid response.");
         }
 
@@ -154,6 +176,7 @@ function HomeContent() {
         }));
 
         setMenuCategories(data.categories);
+        setDeliveryEnabled(data.deliveryEnabled);
         setDishes(loadedDishes);
         setMenuStatus("ready");
         setMenuError("");
@@ -198,14 +221,80 @@ function HomeContent() {
     return () => controller.abort();
   }, [googleOAuthResult, initialDishId, menuRetryCount]);
 
+  useEffect(() => {
+    if (!clientUserId) {
+      return;
+    }
+
+    const userId = clientUserId;
+    let active = true;
+
+    async function loadFavorites() {
+      try {
+        const response = await fetch("/api/klienti/favorites", {
+          cache: "no-store",
+        });
+        const payload: unknown = await response.json();
+
+        if (
+          !response.ok ||
+          !isRecord(payload) ||
+          payload.success !== true ||
+          !Array.isArray(payload.favorites) ||
+          !payload.favorites.every((favorite) => typeof favorite === "string")
+        ) {
+          const message =
+            isRecord(payload) && typeof payload.error === "string"
+              ? payload.error
+              : "Favoritet nuk mund të ngarkoheshin.";
+          throw new Error(message);
+        }
+
+        if (active) {
+          setFavoriteState({ userId, dishIds: payload.favorites });
+          setFavoriteError("");
+        }
+      } catch (error) {
+        if (active) {
+          console.error("Gabim gjatë ngarkimit të Favoriteteve:", error);
+          setFavoriteError(
+            error instanceof Error
+              ? error.message
+              : "Favoritet nuk mund të ngarkoheshin.",
+          );
+        }
+      }
+    }
+
+    void loadFavorites();
+
+    return () => {
+      active = false;
+    };
+  }, [clientUserId]);
+
+  const favoriteDishIds =
+    clientUserId && favoriteState?.userId === clientUserId
+      ? favoriteState.dishIds
+      : [];
+  const favoritesAreLoading =
+    clientUserId !== null &&
+    favoriteState?.userId !== clientUserId &&
+    !favoriteError;
   const categories = [
     allCategoriesLabel,
-    ...menuCategories.filter((category) => category !== allCategoriesLabel),
+    ...menuCategories.filter(
+      (category) =>
+        category !== allCategoriesLabel && category !== favoritesCategoryLabel,
+    ),
+    favoritesCategoryLabel,
   ];
   const visibleDishes =
     selectedCategory === allCategoriesLabel
       ? dishes
-      : dishes.filter((dish) => dish.category === selectedCategory);
+      : selectedCategory === favoritesCategoryLabel
+        ? dishes.filter((dish) => favoriteDishIds.includes(dish.id))
+        : dishes.filter((dish) => dish.category === selectedCategory);
   const parsedQuantity = Number(quantity);
   const isValidQuantity =
     Number.isInteger(parsedQuantity) &&
@@ -218,12 +307,85 @@ function HomeContent() {
     }
 
     setQuantity("1");
+    setFulfillmentType("standard");
     setRequiresLogin(false);
     setOrderError("");
     setOrderResult(null);
     setModalMessage("");
     setSelectedDish(dish);
     setModalView("options");
+  }
+
+  async function toggleFavorite(dishId: string) {
+    if (!clientUserId) {
+      setFavoriteError("Kyçu si klient për të ruajtur ushqimet e preferuara.");
+      return;
+    }
+
+    const currentFavorites =
+      favoriteState?.userId === clientUserId ? favoriteState.dishIds : null;
+    if (!currentFavorites) {
+      setFavoriteError("Favoritet po ngarkohen. Provo përsëri pas pak.");
+      return;
+    }
+
+    const wasFavorite = currentFavorites.includes(dishId);
+    setFavoriteState({
+      userId: clientUserId,
+      dishIds: wasFavorite
+        ? currentFavorites.filter((id) => id !== dishId)
+        : [...currentFavorites, dishId],
+    });
+    setFavoriteError("");
+    setPendingFavoriteIds((current) =>
+      current.includes(dishId) ? current : [...current, dishId],
+    );
+
+    try {
+      const response = await fetch("/api/klienti/favorites", {
+        method: wasFavorite ? "DELETE" : "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ dishId }),
+      });
+      const payload: unknown = await response.json();
+
+      if (
+        !response.ok ||
+        !isRecord(payload) ||
+        payload.success !== true ||
+        payload.favorite !== !wasFavorite
+      ) {
+        const message =
+          isRecord(payload) && typeof payload.error === "string"
+            ? payload.error
+            : "Favoritet nuk mund të përditësoheshin.";
+        throw new Error(message);
+      }
+    } catch (error) {
+      setFavoriteState((current) => {
+        if (current?.userId !== clientUserId) {
+          return current;
+        }
+
+        return {
+          userId: clientUserId,
+          dishIds: wasFavorite
+            ? current.dishIds.includes(dishId)
+              ? current.dishIds
+              : [...current.dishIds, dishId]
+            : current.dishIds.filter((id) => id !== dishId),
+        };
+      });
+      setFavoriteError(
+        error instanceof Error
+          ? error.message
+          : "Favoritet nuk mund të përditësoheshin.",
+      );
+    } finally {
+      setPendingFavoriteIds((current) =>
+        current.filter((id) => id !== dishId),
+      );
+    }
   }
 
   function getGoogleOAuthHref(
@@ -260,6 +422,7 @@ function HomeContent() {
         body: JSON.stringify({
           dishId: selectedDish.id,
           quantity: parsedQuantity,
+          fulfillmentType,
         }),
       });
 
@@ -290,7 +453,7 @@ function HomeContent() {
       if (
         !isRecord(result) ||
         result.success !== true ||
-        typeof result.orderId !== "string" ||
+        typeof result.orderNumber !== "string" ||
         typeof result.status !== "string" ||
         typeof result.totalAmount !== "string"
       ) {
@@ -298,7 +461,7 @@ function HomeContent() {
       }
 
       setOrderResult({
-        orderId: result.orderId,
+        orderNumber: result.orderNumber,
         status: result.status,
         totalAmount: result.totalAmount,
       });
@@ -328,7 +491,7 @@ function HomeContent() {
   return (
     <main className="min-h-screen bg-[#11100e] text-[#f5efe4]">
       <header className="border-b border-[#c6a15b]/20 bg-[#11100e]/95">
-        <div className="mx-auto flex max-w-7xl items-center justify-between px-5 py-5 sm:px-8 lg:px-12">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-5 py-5 sm:px-8 lg:px-12">
           <Link href="/" className="flex items-center gap-3" aria-label="ECO-RESTAURANT">
             <span className="flex size-10 items-center justify-center border border-[#c6a15b] text-lg font-semibold text-[#c6a15b]">
               E
@@ -337,17 +500,26 @@ function HomeContent() {
               ECO-RESTAURANT
             </span>
           </Link>
-          <div className="flex items-center gap-4">
+          <div className="flex flex-wrap items-center justify-end gap-3">
             <span className="hidden text-xs uppercase tracking-[0.25em] text-[#a9a39a] sm:block">
               Kuzhinë e zgjedhur
             </span>
             {clientSession.user && (
-              <div className="flex items-center gap-3 text-xs">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
                 <span className="text-[#d8d0c3]">
                   {clientSession.user.first_name}
                 </span>
                 {clientSession.user.role === "client" && (
-                  <PushNotifications />
+                  <>
+                    <Link
+                      href="/klienti/porosite"
+                      className="whitespace-nowrap border border-[#c6a15b]/60 px-2 py-2 text-[#c6a15b] transition hover:bg-[#c6a15b] hover:text-[#11100e] sm:px-3"
+                    >
+                      Porositë e mia
+                    </Link>
+                    <ClientNotifications />
+                    <PushNotifications />
+                  </>
                 )}
                 <button
                   type="button"
@@ -426,6 +598,15 @@ function HomeContent() {
           </div>
         </div>
 
+        {favoriteError && (
+          <p
+            className="mb-5 rounded-xl border border-amber-400/40 bg-amber-400/10 px-4 py-3 text-sm text-amber-100"
+            role="status"
+          >
+            {favoriteError}
+          </p>
+        )}
+
         {menuStatus === "loading" && (
           <p className="text-sm text-[#a9a39a]" role="status">
             Menuja po ngarkohet...
@@ -456,9 +637,21 @@ function HomeContent() {
         )}
         {menuStatus === "ready" &&
           dishes.length > 0 &&
-          visibleDishes.length === 0 && (
+          visibleDishes.length === 0 &&
+          selectedCategory !== favoritesCategoryLabel && (
             <p className="text-sm text-[#a9a39a]">
               Nuk ka pjata në këtë kategori.
+            </p>
+          )}
+        {menuStatus === "ready" &&
+          selectedCategory === favoritesCategoryLabel &&
+          visibleDishes.length === 0 && (
+            <p className="text-sm text-[#a9a39a]">
+              {!clientUserId
+                ? "Kyçu si klient për të parë ushqimet e tua të preferuara."
+                : favoritesAreLoading
+                  ? "Favoritet po ngarkohen..."
+                  : "Nuk ke ende ushqime të preferuara."}
             </p>
           )}
 
@@ -471,9 +664,31 @@ function HomeContent() {
               >
                 <div className="flex min-w-0 flex-1 flex-col justify-between p-4 sm:p-5">
                   <div>
-                    <span className="text-[9px] font-semibold uppercase tracking-[0.18em] text-[#c6a15b]">
-                      {dish.category}
-                    </span>
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="text-[9px] font-semibold uppercase tracking-[0.18em] text-[#c6a15b]">
+                        {dish.category}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void toggleFavorite(dish.id)}
+                        disabled={pendingFavoriteIds.includes(dish.id)}
+                        aria-label={
+                          favoriteDishIds.includes(dish.id)
+                            ? `Hiq ${dish.name} nga Favoritet`
+                            : `Shto ${dish.name} te Favoritet`
+                        }
+                        aria-pressed={favoriteDishIds.includes(dish.id)}
+                        className={`-mt-2 -mr-2 flex size-10 shrink-0 items-center justify-center rounded-full text-2xl transition focus:outline-none focus:ring-2 focus:ring-[#c6a15b] disabled:cursor-wait disabled:opacity-60 ${
+                          favoriteDishIds.includes(dish.id)
+                            ? "text-[#e2c47f]"
+                            : "text-[#a9a39a] hover:text-[#e2c47f]"
+                        }`}
+                      >
+                        <span aria-hidden="true">
+                          {favoriteDishIds.includes(dish.id) ? "★" : "☆"}
+                        </span>
+                      </button>
+                    </div>
                     <h3 className="mt-2 text-lg font-medium leading-tight text-[#f5efe4]">
                       {dish.name}
                     </h3>
@@ -595,6 +810,39 @@ function HomeContent() {
                     </p>
                     {clientSession.user.role === "client" ? (
                       <>
+                        <fieldset className="space-y-2">
+                          <legend className="block text-xs font-medium uppercase tracking-[0.14em] text-[#d8d0c3]">
+                            Mënyra e porosisë
+                          </legend>
+                          <div className="grid gap-2 sm:grid-cols-2">
+                            <button
+                              type="button"
+                              aria-pressed={fulfillmentType === "standard"}
+                              onClick={() => setFulfillmentType("standard")}
+                              className={`rounded-xl border px-4 py-3 text-sm transition ${
+                                fulfillmentType === "standard"
+                                  ? "border-[#c6a15b] bg-[#c6a15b]/10 text-[#f5efe4]"
+                                  : "border-[#5d5549] text-[#a9a39a] hover:border-[#c6a15b]/60"
+                              }`}
+                            >
+                              Marrje në lokal
+                            </button>
+                            {deliveryEnabled && (
+                              <button
+                                type="button"
+                                aria-pressed={fulfillmentType === "delivery"}
+                                onClick={() => setFulfillmentType("delivery")}
+                                className={`rounded-xl border px-4 py-3 text-sm transition ${
+                                  fulfillmentType === "delivery"
+                                    ? "border-[#c6a15b] bg-[#c6a15b]/10 text-[#f5efe4]"
+                                    : "border-[#5d5549] text-[#a9a39a] hover:border-[#c6a15b]/60"
+                                }`}
+                              >
+                                Delivery
+                              </button>
+                            )}
+                          </div>
+                        </fieldset>
                         <div className="space-y-2">
                           <label
                             htmlFor="order-quantity"
@@ -868,7 +1116,7 @@ function HomeContent() {
                           Numri i porosisë
                         </dt>
                         <dd className="mt-1 break-all font-mono text-[#f5efe4]">
-                          {orderResult.orderId}
+                          Porosia #{orderResult.orderNumber}
                         </dd>
                       </div>
                       <div className="flex justify-between gap-4">

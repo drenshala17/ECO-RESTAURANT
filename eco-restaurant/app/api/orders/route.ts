@@ -16,6 +16,35 @@ type OrderableDish = {
   price: string | null;
 };
 
+type DeliverySettingRow = {
+  delivery_enabled: boolean;
+};
+
+type ClientOrderRow = {
+  order_number: string;
+  status: OrderStatus;
+  total_amount: string;
+  created_at: string;
+  fulfillment_type: FulfillmentType;
+  items_json: string;
+};
+
+type ClientOrderItem = {
+  dishName: string;
+  quantity: number;
+  unitPrice: string;
+};
+
+type OrderStatus =
+  | "pending"
+  | "confirmed"
+  | "preparing"
+  | "ready"
+  | "completed"
+  | "cancelled";
+
+type FulfillmentType = "standard" | "delivery";
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -28,6 +57,116 @@ function jsonResponse(
     status,
     headers: { "Cache-Control": "no-store" },
   });
+}
+
+function parseClientOrderItems(itemsJson: string): ClientOrderItem[] {
+  const items: unknown = JSON.parse(itemsJson);
+  if (!Array.isArray(items)) {
+    throw new Error("Artikujt e porosisë nuk janë në formatin e pritur.");
+  }
+
+  return items.map((item) => {
+    if (
+      !isRecord(item) ||
+      typeof item.dishName !== "string" ||
+      typeof item.quantity !== "number" ||
+      typeof item.unitPrice !== "string"
+    ) {
+      throw new Error("Të dhënat e një artikulli të porosisë janë të pavlefshme.");
+    }
+
+    return {
+      dishName: item.dishName,
+      quantity: item.quantity,
+      unitPrice: item.unitPrice,
+    };
+  });
+}
+
+export async function GET(request: NextRequest) {
+  const sessionToken = getSessionToken(request);
+  if (!sessionToken) {
+    return jsonResponse(
+      { success: false, error: "Duhet të kyçeni për të parë porositë." },
+      401,
+    );
+  }
+
+  let client;
+  try {
+    client = await findAndRenewClientSession(sessionToken);
+  } catch (error) {
+    console.error("Gabim gjatë verifikimit të sesionit për historikun:", error);
+    return jsonResponse(
+      { success: false, error: "Sesioni nuk mund të verifikohej." },
+      500,
+    );
+  }
+
+  if (!client) {
+    return jsonResponse(
+      { success: false, error: "Sesioni është i pavlefshëm ose ka skaduar." },
+      401,
+    );
+  }
+
+  if (client.role !== "client") {
+    return jsonResponse(
+      { success: false, error: "Vetëm klientët mund të shohin historikun." },
+      403,
+    );
+  }
+
+  try {
+    const orders = await executeQuery<ClientOrderRow>(
+      `SELECT
+         order_number::text AS order_number,
+         status::text AS status,
+         total_amount::text AS total_amount,
+         created_at::text AS created_at,
+         fulfillment_type::text AS fulfillment_type,
+         COALESCE(
+           (
+             SELECT json_agg(
+               json_build_object(
+                 'dishName', order_items.dish_name,
+                 'quantity', order_items.quantity,
+                 'unitPrice', order_items.unit_price::text
+               )
+               ORDER BY order_items.created_at, order_items.id
+             )::text
+             FROM order_items
+             WHERE order_items.order_id = orders.id
+           ),
+           '[]'
+         ) AS items_json
+       FROM orders
+       WHERE orders.client_id = $1::uuid
+       ORDER BY created_at DESC, order_number DESC`,
+      [client.id],
+    );
+
+    return jsonResponse(
+      {
+        success: true,
+        orders: orders.map((order) => ({
+          orderNumber: order.order_number,
+          status: order.status,
+          totalAmount: order.total_amount,
+          createdAt: order.created_at,
+          fulfillmentType: order.fulfillment_type,
+          items: parseClientOrderItems(order.items_json),
+        })),
+      },
+      200,
+    );
+  } catch (error) {
+    console.error("Gabim gjatë leximit të historikut të porosive:", error);
+    return jsonResponse(
+      { success: false, error: "Historiku i porosive nuk mund të ngarkohej." },
+      500,
+    );
+  }
 }
 
 export async function POST(request: NextRequest) {
@@ -76,14 +215,16 @@ export async function POST(request: NextRequest) {
 
   if (
     !isRecord(body) ||
-    Object.keys(body).length !== 2 ||
     !Object.hasOwn(body, "dishId") ||
-    !Object.hasOwn(body, "quantity")
+    !Object.hasOwn(body, "quantity") ||
+    Object.keys(body).some(
+      (key) => key !== "dishId" && key !== "quantity" && key !== "fulfillmentType",
+    )
   ) {
     return jsonResponse(
       {
         success: false,
-        error: "Dërgoni vetëm UUID-në e pjatës dhe sasinë.",
+        error: "Dërgoni UUID-në e pjatës, sasinë dhe llojin e porosisë.",
       },
       400,
     );
@@ -91,6 +232,9 @@ export async function POST(request: NextRequest) {
 
   const dishId = body.dishId;
   const quantity = body.quantity;
+  const fulfillmentType = Object.hasOwn(body, "fulfillmentType")
+    ? body.fulfillmentType
+    : "standard";
 
   if (
     typeof dishId !== "string" ||
@@ -98,18 +242,40 @@ export async function POST(request: NextRequest) {
     typeof quantity !== "number" ||
     !Number.isInteger(quantity) ||
     quantity < 1 ||
-    quantity > MAX_ORDER_QUANTITY
+    quantity > MAX_ORDER_QUANTITY ||
+    (fulfillmentType !== "standard" && fulfillmentType !== "delivery")
   ) {
     return jsonResponse(
       {
         success: false,
-        error: `UUID-ja e pjatës ose sasia është e pavlefshme. Sasia duhet të jetë 1-${MAX_ORDER_QUANTITY}.`,
+        error: `UUID-ja e pjatës, sasia ose lloji i porosisë është i pavlefshëm. Sasia duhet të jetë 1-${MAX_ORDER_QUANTITY}.`,
       },
       400,
     );
   }
 
   try {
+    if (fulfillmentType === "delivery") {
+      const settings = await executeQuery<DeliverySettingRow>(
+        "SELECT delivery_enabled FROM restaurant_settings WHERE id = 1",
+      );
+      const deliverySetting = settings[0];
+
+      if (!deliverySetting) {
+        throw new Error("Konfigurimi global i Delivery nuk u gjet.");
+      }
+
+      if (!deliverySetting.delivery_enabled) {
+        return jsonResponse(
+          {
+            success: false,
+            error: "Porositë me Delivery janë përkohësisht të çaktivizuara.",
+          },
+          403,
+        );
+      }
+    }
+
     const dishes = await executeQuery<OrderableDish>(
       `SELECT id::text AS id, name, price::text AS price
        FROM dishes
@@ -153,10 +319,24 @@ export async function POST(request: NextRequest) {
            FOR SHARE
          ),
          created_order AS (
-           INSERT INTO orders (id, client_id, total_amount)
-           SELECT $2::uuid, $3::uuid, selected_dish.price * $4::integer
+           INSERT INTO orders (id, client_id, fulfillment_type, total_amount)
+           SELECT
+             $2::uuid,
+             $3::uuid,
+             $5::text,
+             selected_dish.price * $4::integer
            FROM selected_dish
-           RETURNING id, status::text AS status, total_amount
+           WHERE $5::text <> 'delivery'
+             OR EXISTS (
+               SELECT 1
+               FROM restaurant_settings
+               WHERE id = 1 AND delivery_enabled = TRUE
+             )
+           RETURNING
+             id,
+             order_number::text AS order_number,
+             status::text AS status,
+             total_amount
          ),
          created_item AS (
            INSERT INTO order_items (
@@ -177,18 +357,39 @@ export async function POST(request: NextRequest) {
            RETURNING order_id
          )
          SELECT
-           created_order.id::text AS id,
+           created_order.order_number,
            created_order.status,
            created_order.total_amount::text AS total_amount
          FROM created_order
          INNER JOIN created_item
            ON created_item.order_id = created_order.id`,
-        [dishId, orderId, client.id, quantity],
+        [dishId, orderId, client.id, quantity, fulfillmentType],
       ),
     ]);
 
     const createdOrder = transactionResults[0]?.[0];
     if (!createdOrder) {
+      if (fulfillmentType === "delivery") {
+        const settings = await executeQuery<DeliverySettingRow>(
+          "SELECT delivery_enabled FROM restaurant_settings WHERE id = 1",
+        );
+        const deliverySetting = settings[0];
+
+        if (!deliverySetting) {
+          throw new Error("Konfigurimi global i Delivery nuk u gjet.");
+        }
+
+        if (!deliverySetting.delivery_enabled) {
+          return jsonResponse(
+            {
+              success: false,
+              error: "Porositë me Delivery janë përkohësisht të çaktivizuara.",
+            },
+            403,
+          );
+        }
+      }
+
       return jsonResponse(
         {
           success: false,
@@ -199,7 +400,7 @@ export async function POST(request: NextRequest) {
     }
 
     if (
-      typeof createdOrder.id !== "string" ||
+      typeof createdOrder.order_number !== "string" ||
       typeof createdOrder.status !== "string" ||
       typeof createdOrder.total_amount !== "string"
     ) {
@@ -209,7 +410,7 @@ export async function POST(request: NextRequest) {
     return jsonResponse(
       {
         success: true,
-        orderId: createdOrder.id,
+        orderNumber: createdOrder.order_number,
         status: createdOrder.status,
         totalAmount: createdOrder.total_amount,
       },

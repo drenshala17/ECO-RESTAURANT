@@ -100,10 +100,7 @@ export default function KycStafit() {
         return;
       }
 
-      setLoginMessage(
-        `Kyçja u krye si Pronari (${result.staff.display_name}). Paneli i stafit nuk është implementuar ende.`,
-      );
-      setIsStaffLoggedIn(true);
+      router.replace("/staf/pronari");
     } catch {
       setLoginError(
         "Nuk u arrit të kontaktohej serveri. Ju lutemi provoni përsëri.",

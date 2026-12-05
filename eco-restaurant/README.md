@@ -30,6 +30,13 @@ The command reads `DATABASE_URL` from the local Next.js environment, prompts for
 
 This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
 
+## Global Delivery
+
+Before using the owner’s global Delivery control, apply
+[`database/migrations/20261205_global_delivery.sql`](./database/migrations/20261205_global_delivery.sql)
+to Neon. Delivery is disabled by default after this migration. The migration is
+not run automatically by the application.
+
 ## Web Push notifications
 
 Generate a VAPID key pair from the project directory:
@@ -54,6 +61,27 @@ existing device subscriptions remain valid.
 Before enabling notifications, apply
 [`database/migrations/20261128_push_subscriptions.sql`](./database/migrations/20261128_push_subscriptions.sql)
 to the database. The migration is not run automatically by the application.
+Apply
+[`database/migrations/20261205_client_notifications.sql`](./database/migrations/20261205_client_notifications.sql)
+to enable the client notification inbox and saved push preferences. This
+migration is also not run automatically.
+Apply
+[`database/migrations/20261205_client_notifications.sql`](./database/migrations/20261205_client_notifications.sql)
+to enable the client notification inbox and saved push preferences. This
+migration is also not run automatically.
+
+## Order numbers
+
+Before deploying the order-number changes, apply
+[`database/migrations/20261205_order_number.sql`](./database/migrations/20261205_order_number.sql)
+to Neon. It assigns numbers to existing orders and configures automatic numbering
+for new orders. The migration is not run automatically by the application.
+
+## Client favorites
+
+Before using saved client favorites, apply
+[`database/migrations/20261205_client_favorites.sql`](./database/migrations/20261205_client_favorites.sql)
+to Neon. The migration is not run automatically by the application.
 On iPhone, open the site in Safari, use **Add to Home Screen**, launch the
 installed app, and then tap **Aktivizo njoftimet** to request permission.
 

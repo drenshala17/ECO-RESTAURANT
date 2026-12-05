@@ -15,9 +15,13 @@ type MenuDishRow = {
   category_name: string;
 };
 
+type RestaurantSettingsRow = {
+  delivery_enabled: boolean;
+};
+
 export async function GET() {
   try {
-    const [categoryRows, dishes] = await Promise.all([
+    const [categoryRows, dishes, settingsRows] = await Promise.all([
       executeQuery<MenuCategoryRow>(
         "SELECT DISTINCT name FROM food_categories ORDER BY name",
       ),
@@ -35,12 +39,21 @@ export async function GET() {
           ON dishes.category_id = food_categories.id
         ORDER BY food_categories.name, dishes.name`,
       ),
+      executeQuery<RestaurantSettingsRow>(
+        "SELECT delivery_enabled FROM restaurant_settings WHERE id = 1",
+      ),
     ]);
+    const settings = settingsRows[0];
+
+    if (!settings) {
+      throw new Error("Konfigurimi global i Delivery nuk u gjet.");
+    }
 
     return NextResponse.json(
       {
         categories: categoryRows.map((category) => category.name),
         dishes,
+        deliveryEnabled: settings.delivery_enabled,
       },
       { headers: { "Cache-Control": "no-store" } },
     );
