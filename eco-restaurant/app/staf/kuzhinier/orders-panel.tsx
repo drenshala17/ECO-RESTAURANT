@@ -66,6 +66,8 @@ const statusActions: Partial<
   ready: { nextStatus: "completed", label: "Përfundo porosinë" },
 };
 
+const ORDER_POLL_INTERVAL_MS = 10_000;
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -186,16 +188,41 @@ export default function ChefOrdersPanel() {
   }, []);
 
   useEffect(() => {
-    const initialRequestId = window.setTimeout(() => {
+    let intervalId: number | null = null;
+
+    function stopPolling() {
+      if (intervalId !== null) {
+        window.clearInterval(intervalId);
+        intervalId = null;
+      }
+    }
+
+    function startPolling() {
+      if (document.hidden || intervalId !== null) {
+        return;
+      }
+
       void refreshOrders();
-    }, 0);
-    const intervalId = window.setInterval(() => {
-      void refreshOrders();
-    }, 5000);
+      intervalId = window.setInterval(
+        () => void refreshOrders(),
+        ORDER_POLL_INTERVAL_MS,
+      );
+    }
+
+    function handleVisibilityChange() {
+      if (document.hidden) {
+        stopPolling();
+      } else {
+        startPolling();
+      }
+    }
+
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    startPolling();
 
     return () => {
-      window.clearTimeout(initialRequestId);
-      window.clearInterval(intervalId);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      stopPolling();
     };
   }, [refreshOrders]);
 
@@ -244,11 +271,13 @@ export default function ChefOrdersPanel() {
 
       latestRequestId.current += 1;
       setOrders((currentOrders) =>
-        currentOrders.map((currentOrder) =>
-          currentOrder.id === order.id
-            ? { ...currentOrder, status: action.nextStatus }
-            : currentOrder,
-        ),
+        action.nextStatus === "completed"
+          ? currentOrders.filter((currentOrder) => currentOrder.id !== order.id)
+          : currentOrders.map((currentOrder) =>
+              currentOrder.id === order.id
+                ? { ...currentOrder, status: action.nextStatus }
+                : currentOrder,
+            ),
       );
       if (typeof payload.notificationWarning === "string") {
         setActionError(payload.notificationWarning);
@@ -269,7 +298,7 @@ export default function ChefOrdersPanel() {
   return (
     <div className="space-y-5">
       <p className="text-xs text-[#a9a39a]" role="status">
-        Lista rifreskohet automatikisht çdo 5 sekonda.
+        Lista rifreskohet automatikisht çdo 10 sekonda kur skeda është aktive.
       </p>
 
       {loadError && (

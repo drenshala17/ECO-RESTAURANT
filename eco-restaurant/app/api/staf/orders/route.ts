@@ -46,6 +46,8 @@ type UpdatedOrderRow = {
   status: OrderStatus;
 };
 
+const ACTIVE_ORDER_LIMIT = 100;
+
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -163,14 +165,34 @@ export async function GET(request: NextRequest) {
 
   try {
     const orders = await executeQuery<OrderRow>(
-      `SELECT
-         orders.id::text AS id,
-         orders.order_number::text AS order_number,
-         CONCAT_WS(' ', users.first_name, users.last_name) AS client_name,
-         orders.fulfillment_type::text AS fulfillment_type,
-         orders.status::text AS status,
-         orders.total_amount::text AS total_amount,
-         orders.created_at::text AS created_at,
+      `WITH active_orders AS MATERIALIZED (
+         SELECT
+           orders.id,
+           orders.order_number,
+           CONCAT_WS(' ', users.first_name, users.last_name) AS client_name,
+           orders.fulfillment_type,
+           orders.status,
+           orders.total_amount,
+           orders.created_at
+         FROM orders
+         INNER JOIN users ON users.id = orders.client_id
+         WHERE orders.status IN (
+           'pending'::order_status,
+           'confirmed'::order_status,
+           'preparing'::order_status,
+           'ready'::order_status
+         )
+         ORDER BY orders.created_at DESC, orders.id DESC
+         LIMIT $1::integer
+       )
+       SELECT
+         active_orders.id::text AS id,
+         active_orders.order_number::text AS order_number,
+         active_orders.client_name,
+         active_orders.fulfillment_type::text AS fulfillment_type,
+         active_orders.status::text AS status,
+         active_orders.total_amount::text AS total_amount,
+         active_orders.created_at::text AS created_at,
          COALESCE(
            (
              SELECT json_agg(
@@ -182,13 +204,13 @@ export async function GET(request: NextRequest) {
                ORDER BY order_items.created_at, order_items.id
              )::text
              FROM order_items
-             WHERE order_items.order_id = orders.id
+             WHERE order_items.order_id = active_orders.id
            ),
            '[]'
          ) AS items_json
-       FROM orders
-       INNER JOIN users ON users.id = orders.client_id
-       ORDER BY orders.created_at DESC`,
+       FROM active_orders
+       ORDER BY active_orders.created_at DESC, active_orders.id DESC`,
+      [ACTIVE_ORDER_LIMIT],
     );
 
     return jsonResponse(

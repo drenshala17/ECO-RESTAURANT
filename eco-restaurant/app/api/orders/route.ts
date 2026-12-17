@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { NextResponse, type NextRequest } from "next/server";
 import { executeQuery, getDatabase } from "@/lib/db";
 import {
@@ -14,6 +14,13 @@ type OrderableDish = {
   id: string;
   name: string;
   price: string | null;
+};
+
+type IdempotentOrderRow = {
+  order_number: string;
+  status: OrderStatus;
+  total_amount: string;
+  idempotency_request_hash: string;
 };
 
 type DeliverySettingRow = {
@@ -81,6 +88,50 @@ function parseClientOrderItems(itemsJson: string): ClientOrderItem[] {
       unitPrice: item.unitPrice,
     };
   });
+}
+
+async function getIdempotentOrderResponse(
+  clientId: string,
+  idempotencyKey: string,
+  requestHash: string,
+): Promise<NextResponse | null> {
+  const rows = await executeQuery<IdempotentOrderRow>(
+    `SELECT
+       order_number::text AS order_number,
+       status::text AS status,
+       total_amount::text AS total_amount,
+       idempotency_request_hash
+     FROM orders
+     WHERE client_id = $1::uuid
+       AND idempotency_key = $2::uuid
+     LIMIT 1`,
+    [clientId, idempotencyKey],
+  );
+  const existingOrder = rows[0];
+
+  if (!existingOrder) {
+    return null;
+  }
+
+  if (existingOrder.idempotency_request_hash !== requestHash) {
+    return jsonResponse(
+      {
+        success: false,
+        error: "Ky çelës idempotence është përdorur për një porosi tjetër.",
+      },
+      409,
+    );
+  }
+
+  return jsonResponse(
+    {
+      success: true,
+      orderNumber: existingOrder.order_number,
+      status: existingOrder.status,
+      totalAmount: existingOrder.total_amount,
+    },
+    200,
+  );
 }
 
 export async function GET(request: NextRequest) {
@@ -203,6 +254,14 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  const idempotencyKey = request.headers.get("Idempotency-Key")?.trim();
+  if (!idempotencyKey || !UUID_PATTERN.test(idempotencyKey)) {
+    return jsonResponse(
+      { success: false, error: "Dërgoni një çelës idempotence të vlefshëm." },
+      400,
+    );
+  }
+
   let body: unknown;
   try {
     body = await request.json();
@@ -254,7 +313,26 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  const requestHash = createHash("sha256")
+    .update(
+      JSON.stringify({
+        dishId: dishId.toLowerCase(),
+        quantity,
+        fulfillmentType,
+      }),
+    )
+    .digest("hex");
+
   try {
+    const replayResponse = await getIdempotentOrderResponse(
+      client.id,
+      idempotencyKey,
+      requestHash,
+    );
+    if (replayResponse) {
+      return replayResponse;
+    }
+
     if (fulfillmentType === "delivery") {
       const settings = await executeQuery<DeliverySettingRow>(
         "SELECT delivery_enabled FROM restaurant_settings WHERE id = 1",
@@ -319,12 +397,21 @@ export async function POST(request: NextRequest) {
            FOR SHARE
          ),
          created_order AS (
-           INSERT INTO orders (id, client_id, fulfillment_type, total_amount)
+           INSERT INTO orders (
+             id,
+             client_id,
+             fulfillment_type,
+             total_amount,
+             idempotency_key,
+             idempotency_request_hash
+           )
            SELECT
              $2::uuid,
              $3::uuid,
              $5::text,
-             selected_dish.price * $4::integer
+             selected_dish.price * $4::integer,
+             $6::uuid,
+             $7::text
            FROM selected_dish
            WHERE $5::text <> 'delivery'
              OR EXISTS (
@@ -332,6 +419,9 @@ export async function POST(request: NextRequest) {
                FROM restaurant_settings
                WHERE id = 1 AND delivery_enabled = TRUE
              )
+           ON CONFLICT (client_id, idempotency_key)
+             WHERE idempotency_key IS NOT NULL
+           DO NOTHING
            RETURNING
              id,
              order_number::text AS order_number,
@@ -363,12 +453,29 @@ export async function POST(request: NextRequest) {
          FROM created_order
          INNER JOIN created_item
            ON created_item.order_id = created_order.id`,
-        [dishId, orderId, client.id, quantity, fulfillmentType],
+        [
+          dishId,
+          orderId,
+          client.id,
+          quantity,
+          fulfillmentType,
+          idempotencyKey,
+          requestHash,
+        ],
       ),
     ]);
 
     const createdOrder = transactionResults[0]?.[0];
     if (!createdOrder) {
+      const replayResponse = await getIdempotentOrderResponse(
+        client.id,
+        idempotencyKey,
+        requestHash,
+      );
+      if (replayResponse) {
+        return replayResponse;
+      }
+
       if (fulfillmentType === "delivery") {
         const settings = await executeQuery<DeliverySettingRow>(
           "SELECT delivery_enabled FROM restaurant_settings WHERE id = 1",

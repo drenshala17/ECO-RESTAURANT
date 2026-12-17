@@ -1,6 +1,12 @@
 "use client";
 
-import { Suspense, type FormEvent, useEffect, useState } from "react";
+import {
+  Suspense,
+  type FormEvent,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useClientRegistration } from "@/lib/use-client-registration";
@@ -48,6 +54,11 @@ type OrderResult = {
   totalAmount: string;
 };
 
+type PendingOrderRequest = {
+  fingerprint: string;
+  idempotencyKey: string;
+};
+
 type ModalView =
   | "closed"
   | "options"
@@ -55,6 +66,10 @@ type ModalView =
   | "login"
   | "success"
   | "error";
+
+const PENDING_ORDER_STORAGE_KEY = "eco-restaurant:pending-order-request";
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const googleOAuthMessages: Record<string, string> = {
   success: "Kyçja me Google u krye. Sesioni po verifikohet.",
@@ -76,6 +91,75 @@ const favoritesCategoryLabel = "Favoritet";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function readPendingOrderRequest(): PendingOrderRequest | null {
+  try {
+    const storedValue = window.sessionStorage.getItem(PENDING_ORDER_STORAGE_KEY);
+    if (!storedValue) {
+      return null;
+    }
+
+    const stored: unknown = JSON.parse(storedValue);
+    if (
+      isRecord(stored) &&
+      typeof stored.fingerprint === "string" &&
+      typeof stored.idempotencyKey === "string" &&
+      UUID_PATTERN.test(stored.idempotencyKey)
+    ) {
+      return {
+        fingerprint: stored.fingerprint,
+        idempotencyKey: stored.idempotencyKey,
+      };
+    }
+  } catch {
+    return null;
+  }
+
+  return null;
+}
+
+function getPendingOrderRequest(
+  fingerprint: string,
+  currentRequest: PendingOrderRequest | null,
+): PendingOrderRequest {
+  if (currentRequest?.fingerprint === fingerprint) {
+    return currentRequest;
+  }
+
+  const storedRequest = readPendingOrderRequest();
+  if (storedRequest?.fingerprint === fingerprint) {
+    return storedRequest;
+  }
+
+  return {
+    fingerprint,
+    idempotencyKey: crypto.randomUUID(),
+  };
+}
+
+function persistPendingOrderRequest(request: PendingOrderRequest): void {
+  try {
+    window.sessionStorage.setItem(
+      PENDING_ORDER_STORAGE_KEY,
+      JSON.stringify(request),
+    );
+  } catch {
+    return;
+  }
+}
+
+function clearStoredPendingOrderRequest(idempotencyKey: string): void {
+  const storedRequest = readPendingOrderRequest();
+  if (storedRequest?.idempotencyKey !== idempotencyKey) {
+    return;
+  }
+
+  try {
+    window.sessionStorage.removeItem(PENDING_ORDER_STORAGE_KEY);
+  } catch {
+    return;
+  }
 }
 
 function formatPrice(price: string | number | null): string | null {
@@ -124,6 +208,7 @@ function HomeContent() {
   const [orderResult, setOrderResult] = useState<OrderResult | null>(null);
   const [loginEmail, setLoginEmail] = useState("");
   const [loginPassword, setLoginPassword] = useState("");
+  const pendingOrderRequest = useRef<PendingOrderRequest | null>(null);
   const [modalMessage, setModalMessage] = useState(
     googleOAuthResult
       ? (googleOAuthMessages[googleOAuthResult] ??
@@ -412,18 +497,31 @@ function HomeContent() {
       return;
     }
 
+    const orderRequest = {
+      dishId: selectedDish.id,
+      quantity: parsedQuantity,
+      fulfillmentType,
+    };
+    const fingerprint = JSON.stringify(orderRequest);
+    const pendingRequest = getPendingOrderRequest(
+      fingerprint,
+      pendingOrderRequest.current,
+    );
+    pendingOrderRequest.current = pendingRequest;
+    persistPendingOrderRequest(pendingRequest);
+    const idempotencyKey = pendingRequest.idempotencyKey;
+
     setIsSubmittingOrder(true);
     setOrderError("");
 
     try {
       const response = await fetch("/api/orders", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          dishId: selectedDish.id,
-          quantity: parsedQuantity,
-          fulfillmentType,
-        }),
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": idempotencyKey,
+        },
+        body: JSON.stringify(orderRequest),
       });
 
       let result: unknown = null;
@@ -460,6 +558,10 @@ function HomeContent() {
         throw new Error("Përgjigjja për porosinë nuk ishte e vlefshme.");
       }
 
+      if (pendingOrderRequest.current?.idempotencyKey === idempotencyKey) {
+        pendingOrderRequest.current = null;
+      }
+      clearStoredPendingOrderRequest(idempotencyKey);
       setOrderResult({
         orderNumber: result.orderNumber,
         status: result.status,

@@ -74,8 +74,18 @@ CREATE TABLE orders (
     CHECK (fulfillment_type IN ('standard', 'delivery')),
   status order_status NOT NULL DEFAULT 'pending',
   total_amount DECIMAL(10, 2) NOT NULL DEFAULT 0 CHECK (total_amount >= 0),
+  idempotency_key UUID,
+  idempotency_request_hash TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT orders_idempotency_fields_check CHECK (
+    (idempotency_key IS NULL AND idempotency_request_hash IS NULL)
+    OR (idempotency_key IS NOT NULL AND idempotency_request_hash IS NOT NULL)
+  ),
+  CONSTRAINT orders_idempotency_request_hash_check CHECK (
+    idempotency_request_hash IS NULL
+    OR idempotency_request_hash ~ '^[0-9a-f]{64}$'
+  )
 );
 
 ALTER SEQUENCE orders_order_number_seq OWNED BY orders.order_number;
@@ -145,6 +155,10 @@ CREATE INDEX orders_status_idx
 
 CREATE INDEX orders_created_at_idx
   ON orders (created_at);
+
+CREATE UNIQUE INDEX orders_client_idempotency_key_unique_idx
+  ON orders (client_id, idempotency_key)
+  WHERE idempotency_key IS NOT NULL;
 
 CREATE INDEX order_items_order_id_idx
   ON order_items (order_id);
