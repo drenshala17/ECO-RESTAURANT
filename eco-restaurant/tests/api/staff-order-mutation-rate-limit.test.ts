@@ -10,6 +10,7 @@ import {
   getStaffSessionToken,
 } from "@/lib/client-session";
 import { enforceRateLimit } from "@/lib/rate-limit";
+import { sendOrderStatusPush } from "@/lib/web-push";
 
 vi.mock("@/lib/db", () => ({
   executeQuery: vi.fn(),
@@ -42,6 +43,7 @@ vi.mock("@/lib/rate-limit", () => ({
 }));
 
 const STAFF_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const ORDER_ID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 
 beforeEach(() => {
   vi.mocked(executeQuery).mockReset().mockResolvedValue([]);
@@ -71,6 +73,78 @@ describe("staff order rate limiting", () => {
     expect(enforceRateLimit).not.toHaveBeenCalled();
   });
 
+  it("returns exact counts for all displayed kitchen order sections", async () => {
+    vi.mocked(executeQuery).mockResolvedValueOnce([
+      {
+        id: ORDER_ID,
+        order_number: "1001",
+        client_name: "Test Client",
+        fulfillment_type: "standard",
+        status: "pending",
+        total_amount: "12.50",
+        created_at: "2026-12-17T00:00:00.000Z",
+        items_json: "[]",
+        pending_count: "4",
+        confirmed_count: "2",
+        preparing_count: "1",
+        ready_count: "3",
+        cancelled_count: "0",
+      },
+    ]);
+
+    const response = await GET(
+      new NextRequest("https://restaurant.example/api/staf/orders"),
+    );
+    const body = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(body.counts).toEqual({
+      pending: 4,
+      confirmed: 2,
+      preparing: 1,
+      ready: 3,
+      cancelled: 0,
+    });
+    expect(executeQuery).toHaveBeenCalledWith(
+      expect.stringContaining("'cancelled'::order_status"),
+      [25],
+    );
+    expect(enforceRateLimit).not.toHaveBeenCalled();
+  });
+
+  it("includes cancelled orders in the chef polling response", async () => {
+    vi.mocked(executeQuery).mockResolvedValueOnce([
+      {
+        id: ORDER_ID,
+        order_number: "1002",
+        client_name: "Test Client",
+        fulfillment_type: "delivery",
+        status: "cancelled",
+        total_amount: "18.00",
+        created_at: "2026-12-17T00:00:00.000Z",
+        items_json: "[]",
+        pending_count: "0",
+        confirmed_count: "0",
+        preparing_count: "0",
+        ready_count: "0",
+        cancelled_count: "1",
+      },
+    ]);
+
+    const response = await GET(
+      new NextRequest("https://restaurant.example/api/staf/orders"),
+    );
+    const body = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(body.counts.cancelled).toBe(1);
+    expect(body.orders[0]).toMatchObject({
+      id: ORDER_ID,
+      status: "cancelled",
+      fulfillmentType: "delivery",
+    });
+  });
+
   it("stops a PATCH at 429 before any order database write", async () => {
     vi.mocked(enforceRateLimit).mockResolvedValueOnce(
       NextResponse.json(
@@ -94,5 +168,101 @@ describe("staff order rate limiting", () => {
     expect(response.headers.get("Retry-After")).toBe("30");
     expect(enforceRateLimit).toHaveBeenCalledTimes(1);
     expect(executeQuery).not.toHaveBeenCalled();
+  });
+
+  it("uses the atomic inventory acceptance function before notifying the client", async () => {
+    vi.mocked(executeQuery).mockResolvedValueOnce([
+      {
+        outcome: "accepted",
+        updated_order_id: ORDER_ID,
+        updated_client_id: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+        updated_order_number: "1001",
+        updated_status: "confirmed",
+        issue_ingredient_name: null,
+        issue_ingredient_unit: null,
+        required_quantity: null,
+        available_quantity: null,
+      },
+    ]);
+    vi.mocked(sendOrderStatusPush).mockResolvedValueOnce({
+      sent: 1,
+      failed: 0,
+      expired: 0,
+    });
+
+    const response = await PATCH(
+      new NextRequest("https://restaurant.example/api/staf/orders", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ orderId: ORDER_ID, status: "confirmed" }),
+      }),
+    );
+
+    expect(response.status).toBe(200);
+    expect(executeQuery).toHaveBeenCalledWith(
+      "SELECT * FROM accept_chef_order_with_inventory($1::uuid)",
+      [ORDER_ID],
+    );
+    expect(sendOrderStatusPush).toHaveBeenCalledOnce();
+  });
+
+  it("rejects acceptance without sending a notification when inventory is short", async () => {
+    vi.mocked(executeQuery).mockResolvedValueOnce([
+      {
+        outcome: "insufficient_stock",
+        updated_order_id: ORDER_ID,
+        updated_client_id: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+        updated_order_number: "1001",
+        updated_status: "pending",
+        issue_ingredient_name: "Flour",
+        issue_ingredient_unit: "kg",
+        required_quantity: "2.000",
+        available_quantity: "1.000",
+      },
+    ]);
+
+    const response = await PATCH(
+      new NextRequest("https://restaurant.example/api/staf/orders", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ orderId: ORDER_ID, status: "confirmed" }),
+      }),
+    );
+    const body = await response.json();
+
+    expect(response.status).toBe(409);
+    expect(body.error).toContain("Flour");
+    expect(sendOrderStatusPush).not.toHaveBeenCalled();
+    expect(executeQuery).toHaveBeenCalledOnce();
+  });
+
+  it("rejects acceptance when recipe and inventory units are incompatible", async () => {
+    vi.mocked(executeQuery).mockResolvedValueOnce([
+      {
+        outcome: "unit_mismatch",
+        updated_order_id: ORDER_ID,
+        updated_client_id: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+        updated_order_number: "1001",
+        updated_status: "pending",
+        issue_ingredient_name: "Flour",
+        issue_ingredient_unit: "kg",
+        required_quantity: null,
+        available_quantity: null,
+      },
+    ]);
+
+    const response = await PATCH(
+      new NextRequest("https://restaurant.example/api/staf/orders", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ orderId: ORDER_ID, status: "confirmed" }),
+      }),
+    );
+    const body = await response.json();
+
+    expect(response.status).toBe(409);
+    expect(body.error).toContain("njësi matëse të papajtueshme");
+    expect(sendOrderStatusPush).not.toHaveBeenCalled();
+    expect(executeQuery).toHaveBeenCalledOnce();
   });
 });

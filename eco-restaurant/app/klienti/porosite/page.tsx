@@ -3,6 +3,10 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { useClientSession } from "@/lib/use-client-session";
+import {
+  ClientOrderItems,
+  type ClientOrderItem,
+} from "@/app/klienti/order-items";
 
 type OrderStatus =
   | "pending"
@@ -13,12 +17,6 @@ type OrderStatus =
   | "cancelled";
 
 type FulfillmentType = "standard" | "delivery";
-
-type ClientOrderItem = {
-  dishName: string;
-  quantity: number;
-  unitPrice: string;
-};
 
 type ClientOrder = {
   orderNumber: string;
@@ -238,19 +236,7 @@ export default function ClientOrdersPage() {
                 </dl>
                 <div className="mt-4 border-t border-[#3b3731] pt-3">
                   <p className="mb-2 text-xs text-[#a9a39a]">Ushqimet</p>
-                  {order.items.length > 0 ? (
-                    <ul className="space-y-1 text-sm text-[#f5efe4]">
-                      {order.items.map((item, index) => (
-                        <li key={`${item.dishName}-${index}`}>
-                          {item.dishName} × {item.quantity}
-                        </li>
-                      ))}
-                    </ul>
-                  ) : (
-                    <p className="text-sm text-[#a9a39a]">
-                      Nuk ka artikuj në këtë porosi.
-                    </p>
-                  )}
+                  <ClientOrderItems items={order.items} />
                 </div>
               </article>
             ))}

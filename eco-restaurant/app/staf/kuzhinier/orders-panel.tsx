@@ -30,18 +30,28 @@ type KitchenOrder = {
 };
 
 type StatusSection = {
-  status: OrderStatus;
+  status: "pending" | "confirmed" | "preparing" | "ready" | "cancelled";
   title: string;
 };
 
+type DisplayedOrderStatus = StatusSection["status"];
+type OrderCounts = Record<DisplayedOrderStatus, number>;
+
 const statusSections: StatusSection[] = [
   { status: "pending", title: "Porositë e reja" },
-  { status: "confirmed", title: "Të konfirmuara" },
+  { status: "confirmed", title: "Të pranuara" },
   { status: "preparing", title: "Në përgatitje" },
   { status: "ready", title: "Të gatshme" },
-  { status: "completed", title: "Të përfunduara" },
   { status: "cancelled", title: "Të anuluara" },
 ];
+
+const initialOrderCounts: OrderCounts = {
+  pending: 0,
+  confirmed: 0,
+  preparing: 0,
+  ready: 0,
+  cancelled: 0,
+};
 
 const statusLabels: Record<OrderStatus, string> = {
   pending: "E re",
@@ -60,7 +70,7 @@ const fulfillmentTypeLabels: Record<FulfillmentType, string> = {
 const statusActions: Partial<
   Record<OrderStatus, { nextStatus: OrderStatus; label: string }>
 > = {
-  pending: { nextStatus: "confirmed", label: "Konfirmo porosinë" },
+  pending: { nextStatus: "confirmed", label: "Prano porosinë" },
   confirmed: { nextStatus: "preparing", label: "Fillo përgatitjen" },
   preparing: { nextStatus: "ready", label: "Shëno si të gatshme" },
   ready: { nextStatus: "completed", label: "Përfundo porosinë" },
@@ -77,6 +87,26 @@ function isOrderStatus(value: unknown): value is OrderStatus {
     typeof value === "string" &&
     statusSections.some((section) => section.status === value)
   );
+}
+
+function isOrderCounts(value: unknown): value is OrderCounts {
+  return (
+    isRecord(value) &&
+    statusSections.every((section) => {
+      const count = value[section.status];
+      return (
+        typeof count === "number" &&
+        Number.isSafeInteger(count) &&
+        count >= 0
+      );
+    })
+  );
+}
+
+function isDisplayedOrderStatus(
+  status: OrderStatus,
+): status is DisplayedOrderStatus {
+  return statusSections.some((section) => section.status === status);
 }
 
 function isOrderItem(value: unknown): value is OrderItem {
@@ -111,6 +141,13 @@ function formatCurrency(amount: string): string {
     : `${amount} €`;
 }
 
+function formatSubtotal(unitPrice: string, quantity: number): string {
+  const unitPriceCents = Math.round(Number(unitPrice) * 100);
+  return Number.isFinite(unitPriceCents)
+    ? formatCurrency((unitPriceCents * quantity / 100).toFixed(2))
+    : formatCurrency(unitPrice);
+}
+
 function formatDateTime(value: string): string {
   const date = new Date(value);
   if (!Number.isFinite(date.getTime())) {
@@ -125,6 +162,7 @@ function formatDateTime(value: string): string {
 
 export default function ChefOrdersPanel() {
   const [orders, setOrders] = useState<KitchenOrder[]>([]);
+  const [orderCounts, setOrderCounts] = useState<OrderCounts>(initialOrderCounts);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [actionError, setActionError] = useState("");
@@ -162,6 +200,7 @@ export default function ChefOrdersPanel() {
       if (
         !isRecord(payload) ||
         payload.success !== true ||
+        !isOrderCounts(payload.counts) ||
         !Array.isArray(payload.orders) ||
         !payload.orders.every(isKitchenOrder)
       ) {
@@ -170,6 +209,7 @@ export default function ChefOrdersPanel() {
 
       if (requestId === latestRequestId.current) {
         setOrders(payload.orders);
+        setOrderCounts(payload.counts);
         setLoadError("");
       }
     } catch (error) {
@@ -279,6 +319,16 @@ export default function ChefOrdersPanel() {
                 : currentOrder,
             ),
       );
+      setOrderCounts((currentCounts) => {
+        const nextCounts = { ...currentCounts };
+        if (isDisplayedOrderStatus(order.status)) {
+          nextCounts[order.status] = Math.max(0, nextCounts[order.status] - 1);
+        }
+        if (isDisplayedOrderStatus(action.nextStatus)) {
+          nextCounts[action.nextStatus] += 1;
+        }
+        return nextCounts;
+      });
       if (typeof payload.notificationWarning === "string") {
         setActionError(payload.notificationWarning);
       }
@@ -322,21 +372,12 @@ export default function ChefOrdersPanel() {
         <p className="rounded-xl border border-dashed border-[#5d5549] px-4 py-6 text-sm text-[#a9a39a]">
           Duke ngarkuar porositë...
         </p>
-      ) : orders.length === 0 ? (
-        loadError ? null : (
-          <p className="rounded-xl border border-dashed border-[#5d5549] px-4 py-6 text-sm text-[#a9a39a]">
-            Nuk ka porosi për momentin.
-          </p>
-        )
       ) : (
         <div className="grid gap-5 xl:grid-cols-2">
           {statusSections.map((section) => {
             const sectionOrders = orders.filter(
               (order) => order.status === section.status,
             );
-            if (sectionOrders.length === 0) {
-              return null;
-            }
 
             return (
               <section
@@ -352,12 +393,16 @@ export default function ChefOrdersPanel() {
                     {section.title}
                   </h3>
                   <span className="rounded-full border border-[#c6a15b]/50 px-3 py-1 text-xs text-[#c6a15b]">
-                    {sectionOrders.length}
+                    {orderCounts[section.status]}
                   </span>
                 </div>
 
                 <div className="space-y-4">
-                  {sectionOrders.map((order) => {
+                  {sectionOrders.length === 0 ? (
+                    <p className="rounded-xl border border-dashed border-[#5d5549] px-4 py-5 text-sm text-[#a9a39a]">
+                      Nuk ka porosi në këtë seksion.
+                    </p>
+                  ) : sectionOrders.map((order) => {
                     const action = statusActions[order.status];
 
                     return (
@@ -378,7 +423,13 @@ export default function ChefOrdersPanel() {
                             <span className="rounded-full border border-[#c6a15b]/50 bg-[#c6a15b]/10 px-3 py-1 text-xs font-medium text-[#d8b976]">
                               {fulfillmentTypeLabels[order.fulfillmentType]}
                             </span>
-                            <span className="rounded-full border border-[#c6a15b]/40 px-3 py-1 text-xs text-[#c6a15b]">
+                            <span
+                              className={`rounded-full border px-3 py-1 text-xs ${
+                                order.status === "cancelled"
+                                  ? "border-red-400/40 bg-red-400/10 text-red-200"
+                                  : "border-[#c6a15b]/40 text-[#c6a15b]"
+                              }`}
+                            >
                               {statusLabels[order.status]}
                             </span>
                           </div>
@@ -412,7 +463,9 @@ export default function ChefOrdersPanel() {
                                     {item.dishName} × {item.quantity}
                                   </span>
                                   <span className="text-[#c6a15b]">
-                                    {formatCurrency(item.unitPrice)} / njësi
+                                    {formatCurrency(item.unitPrice)} / njësi ·{" "}
+                                    Nëntotal{" "}
+                                    {formatSubtotal(item.unitPrice, item.quantity)}
                                   </span>
                                 </li>
                               ))}

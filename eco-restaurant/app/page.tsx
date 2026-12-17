@@ -4,6 +4,7 @@ import {
   Suspense,
   type FormEvent,
   useEffect,
+  useReducer,
   useRef,
   useState,
 } from "react";
@@ -12,6 +13,15 @@ import { useSearchParams } from "next/navigation";
 import { useClientRegistration } from "@/lib/use-client-registration";
 import { useClientSession } from "@/lib/use-client-session";
 import { parseRetryAfterSeconds } from "@/lib/retry-after";
+import {
+  cartReducer,
+  initialCartState,
+  type CartItem,
+} from "@/lib/order-cart";
+import {
+  getPendingOrderRequest,
+  type PendingOrderRequest,
+} from "@/lib/order-idempotency";
 import ClientNotifications from "@/app/client-notifications";
 import PushNotifications from "@/app/push-notifications";
 
@@ -47,18 +57,23 @@ type FavoriteState = {
   dishIds: string[];
 };
 
-type FulfillmentType = "standard" | "delivery";
-
 type OrderResult = {
+  orderId: string;
   orderNumber: string;
   status: string;
   totalAmount: string;
+  cancellationRemainingMs: number;
 };
 
-type PendingOrderRequest = {
-  fingerprint: string;
-  idempotencyKey: string;
-};
+const ORDER_STATUSES = [
+  "pending",
+  "confirmed",
+  "preparing",
+  "ready",
+  "completed",
+  "cancelled",
+] as const;
+type OrderStatus = (typeof ORDER_STATUSES)[number];
 
 type ModalView =
   | "closed"
@@ -69,6 +84,7 @@ type ModalView =
   | "error";
 
 const PENDING_ORDER_STORAGE_KEY = "eco-restaurant:pending-order-request";
+const CART_STORAGE_KEY = "eco-restaurant:shopping-cart";
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -92,6 +108,13 @@ const favoritesCategoryLabel = "Favoritet";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isOrderStatus(value: unknown): value is OrderStatus {
+  return (
+    typeof value === "string" &&
+    ORDER_STATUSES.some((status) => status === value)
+  );
 }
 
 function readPendingOrderRequest(): PendingOrderRequest | null {
@@ -120,23 +143,60 @@ function readPendingOrderRequest(): PendingOrderRequest | null {
   return null;
 }
 
-function getPendingOrderRequest(
-  fingerprint: string,
-  currentRequest: PendingOrderRequest | null,
-): PendingOrderRequest {
-  if (currentRequest?.fingerprint === fingerprint) {
-    return currentRequest;
+function readStoredCart(): CartItem[] {
+  try {
+    const storedValue = window.sessionStorage.getItem(CART_STORAGE_KEY);
+    if (!storedValue) {
+      return [];
+    }
+
+    const stored: unknown = JSON.parse(storedValue);
+    if (
+      !Array.isArray(stored) ||
+      stored.length > 50 ||
+      !stored.every(isCartItem)
+    ) {
+      return [];
+    }
+
+    return new Set(stored.map((item) => item.dish.id.toLowerCase())).size ===
+      stored.length
+      ? stored
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function isCartItem(value: unknown): value is CartItem {
+  if (!isRecord(value) || !isRecord(value.dish)) {
+    return false;
   }
 
-  const storedRequest = readPendingOrderRequest();
-  if (storedRequest?.fingerprint === fingerprint) {
-    return storedRequest;
-  }
+  const dish = value.dish;
+  return (
+    typeof dish.id === "string" &&
+    UUID_PATTERN.test(dish.id) &&
+    typeof dish.name === "string" &&
+    (typeof dish.slug === "string" || dish.slug === null) &&
+    (typeof dish.description === "string" || dish.description === null) &&
+    (typeof dish.price === "string" || dish.price === null) &&
+    typeof dish.category === "string" &&
+    (typeof dish.image === "string" || dish.image === null) &&
+    typeof dish.imageAlt === "string" &&
+    typeof value.quantity === "number" &&
+    Number.isInteger(value.quantity) &&
+    value.quantity >= 1 &&
+    value.quantity <= 100
+  );
+}
 
-  return {
-    fingerprint,
-    idempotencyKey: crypto.randomUUID(),
-  };
+function persistCart(cart: CartItem[]): void {
+  try {
+    window.sessionStorage.setItem(CART_STORAGE_KEY, JSON.stringify(cart));
+  } catch {
+    return;
+  }
 }
 
 function persistPendingOrderRequest(request: PendingOrderRequest): void {
@@ -174,6 +234,15 @@ function formatPrice(price: string | number | null): string | null {
     : null;
 }
 
+function formatCents(cents: number): string {
+  return new Intl.NumberFormat("sq-AL", {
+    style: "currency",
+    currency: "EUR",
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(cents / 100);
+}
+
 export default function Home() {
   return (
     <Suspense fallback={<main className="min-h-screen bg-[#11100e]" />}>
@@ -199,18 +268,24 @@ function HomeContent() {
   const [selectedCategory, setSelectedCategory] =
     useState(allCategoriesLabel);
   const [selectedDish, setSelectedDish] = useState<Dish | null>(null);
+  const [cartState, dispatchCart] = useReducer(cartReducer, initialCartState);
+  const cart = cartState.items;
+  const fulfillmentType = cartState.fulfillmentType;
+  const [cartHydrated, setCartHydrated] = useState(false);
   const [modalView, setModalView] = useState<ModalView>("closed");
-  const [quantity, setQuantity] = useState("1");
-  const [fulfillmentType, setFulfillmentType] =
-    useState<FulfillmentType>("standard");
   const [isSubmittingOrder, setIsSubmittingOrder] = useState(false);
   const [requiresLogin, setRequiresLogin] = useState(false);
   const [orderError, setOrderError] = useState("");
   const [orderRetryAfterSeconds, setOrderRetryAfterSeconds] = useState(0);
   const [orderResult, setOrderResult] = useState<OrderResult | null>(null);
+  const [isCancellingOrder, setIsCancellingOrder] = useState(false);
+  const [cancellationError, setCancellationError] = useState("");
+  const [cancellationRemainingMs, setCancellationRemainingMs] = useState(0);
   const [loginEmail, setLoginEmail] = useState("");
   const [loginPassword, setLoginPassword] = useState("");
   const pendingOrderRequest = useRef<PendingOrderRequest | null>(null);
+  const cancellationDeadline = useRef<number | null>(null);
+  const cartHydrationStarted = useRef(false);
   const [modalMessage, setModalMessage] = useState(
     googleOAuthResult
       ? (googleOAuthMessages[googleOAuthResult] ??
@@ -219,8 +294,15 @@ function HomeContent() {
   );
   const [menuError, setMenuError] = useState("");
   const clientSession = useClientSession();
+  const cancellationOrderId = orderResult?.orderId ?? null;
+  const cancellationOrderStatus = orderResult?.status ?? null;
   const clientUserId =
     clientSession.user?.role === "client" ? clientSession.user.id : null;
+  const cartItemCount = cart.reduce((total, item) => total + item.quantity, 0);
+  const cartTotalCents = cart.reduce((total, item) => {
+    const price = Number(item.dish.price);
+    return total + Math.round(price * 100) * item.quantity;
+  }, 0);
   const registration = useClientRegistration(() => {
     setModalMessage(
       "Llogaria u krijua me sukses. Nuk jeni kyçur automatikisht; kyçuni për të vazhduar.",
@@ -239,6 +321,152 @@ function HomeContent() {
 
     return () => window.clearTimeout(timer);
   }, [orderRetryAfterSeconds]);
+
+  useEffect(() => {
+    if (
+      cancellationOrderId === null ||
+      cancellationOrderStatus !== "pending"
+    ) {
+      return;
+    }
+
+    const deadline = cancellationDeadline.current;
+    if (deadline === null) {
+      return;
+    }
+
+    const updateRemainingTime = () => {
+      setCancellationRemainingMs(
+        Math.max(0, deadline - window.performance.now()),
+      );
+    };
+    updateRemainingTime();
+    const intervalId = window.setInterval(updateRemainingTime, 100);
+    document.addEventListener("visibilitychange", updateRemainingTime);
+
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener("visibilitychange", updateRemainingTime);
+    };
+  }, [cancellationOrderId, cancellationOrderStatus]);
+
+  useEffect(() => {
+    if (
+      modalView !== "success" ||
+      cancellationOrderId === null ||
+      cancellationOrderStatus !== "pending"
+    ) {
+      return;
+    }
+
+    const orderId = cancellationOrderId;
+    let active = true;
+    let requestInFlight = false;
+    let hasLoggedError = false;
+    let timeoutId: number | null = null;
+    let requestController: AbortController | null = null;
+
+    function clearScheduledPoll() {
+      if (timeoutId !== null) {
+        window.clearTimeout(timeoutId);
+        timeoutId = null;
+      }
+    }
+
+    async function pollOrderStatus() {
+      if (!active || document.hidden || requestInFlight) {
+        return;
+      }
+
+      requestInFlight = true;
+      const controller = new AbortController();
+      requestController = controller;
+
+      try {
+        const response = await fetch(
+          `/api/orders?orderId=${encodeURIComponent(orderId)}`,
+          { cache: "no-store", signal: controller.signal },
+        );
+        const payload: unknown = await response.json();
+
+        if (
+          !response.ok ||
+          !isRecord(payload) ||
+          payload.success !== true ||
+          !isRecord(payload.order) ||
+          payload.order.orderId !== orderId ||
+          !isOrderStatus(payload.order.status)
+        ) {
+          throw new Error("Statusi aktual i porosisë nuk mund të verifikohej.");
+        }
+
+        if (!active || controller.signal.aborted) {
+          return;
+        }
+
+        hasLoggedError = false;
+        if (payload.order.status !== "pending") {
+          const currentStatus = payload.order.status;
+          setOrderResult((current) =>
+            current &&
+            current.orderId === orderId &&
+            current.status === "pending"
+              ? { ...current, status: currentStatus }
+              : current,
+          );
+        }
+      } catch (error) {
+        if (
+          active &&
+          !controller.signal.aborted &&
+          !hasLoggedError
+        ) {
+          console.error("Gabim gjatë rifreskimit të statusit të porosisë:", error);
+          hasLoggedError = true;
+        }
+      } finally {
+        requestInFlight = false;
+        if (requestController === controller) {
+          requestController = null;
+        }
+        if (active && !document.hidden) {
+          const remainingMs =
+            (cancellationDeadline.current ?? window.performance.now()) -
+            window.performance.now();
+          timeoutId = window.setTimeout(
+            () => void pollOrderStatus(),
+            remainingMs > 0 ? 1000 : 5000,
+          );
+        }
+      }
+    }
+
+    function handleVisibilityChange() {
+      if (document.hidden) {
+        clearScheduledPoll();
+        requestController?.abort();
+      } else {
+        clearScheduledPoll();
+        void pollOrderStatus();
+      }
+    }
+
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    void pollOrderStatus();
+
+    return () => {
+      active = false;
+      clearScheduledPoll();
+      requestController?.abort();
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
+  }, [modalView, cancellationOrderId, cancellationOrderStatus]);
+
+  useEffect(() => {
+    if (cartHydrated) {
+      persistCart(cart);
+    }
+  }, [cart, cartHydrated]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -268,7 +496,7 @@ function HomeContent() {
           slug: dish.slug,
           name: dish.name,
           description: dish.description,
-          price: formatPrice(dish.price),
+          price: dish.price === null ? null : String(dish.price),
           category: dish.category_name,
           image: dish.image_url,
           imageAlt: dish.name,
@@ -277,6 +505,19 @@ function HomeContent() {
         setMenuCategories(data.categories);
         setDeliveryEnabled(data.deliveryEnabled);
         setDishes(loadedDishes);
+        if (!cartHydrationStarted.current) {
+          cartHydrationStarted.current = true;
+          const currentDishes = new Map(
+            loadedDishes.map((dish) => [dish.id.toLowerCase(), dish]),
+          );
+          const restoredCart = readStoredCart().map((item) => ({
+            ...item,
+            dish:
+              currentDishes.get(item.dish.id.toLowerCase()) ?? item.dish,
+          }));
+          dispatchCart({ type: "hydrate", items: restoredCart });
+          setCartHydrated(true);
+        }
         setMenuStatus("ready");
         setMenuError("");
 
@@ -394,25 +635,44 @@ function HomeContent() {
       : selectedCategory === favoritesCategoryLabel
         ? dishes.filter((dish) => favoriteDishIds.includes(dish.id))
         : dishes.filter((dish) => dish.category === selectedCategory);
-  const parsedQuantity = Number(quantity);
-  const isValidQuantity =
-    Number.isInteger(parsedQuantity) &&
-    parsedQuantity >= 1 &&
-    parsedQuantity <= 100;
-
   function handleOrder(dish: Dish) {
-    if (dish.price === null) {
+    if (formatPrice(dish.price) === null) {
       return;
     }
 
-    setQuantity("1");
-    setFulfillmentType("standard");
+    dispatchCart({ type: "add", dish });
     setRequiresLogin(false);
     setOrderError("");
     setOrderResult(null);
-    setModalMessage("");
+    setCancellationError("");
+    setCancellationRemainingMs(0);
+    setModalMessage("U shtua në shportë.");
     setSelectedDish(dish);
     setModalView("options");
+  }
+
+  function openCart() {
+    if (cart.length === 0) {
+      return;
+    }
+
+    setSelectedDish(cart[0]?.dish ?? null);
+    setOrderError("");
+    setOrderResult(null);
+    setCancellationError("");
+    setCancellationRemainingMs(0);
+    setModalMessage("");
+    setModalView("options");
+  }
+
+  function changeCartQuantity(dishId: string, change: number) {
+    dispatchCart({ type: "change-quantity", dishId, change });
+    setOrderError("");
+  }
+
+  function removeCartItem(dishId: string) {
+    dispatchCart({ type: "remove", dishId });
+    setOrderError("");
   }
 
   async function toggleFavorite(dishId: string) {
@@ -501,11 +761,10 @@ function HomeContent() {
 
   async function handleConfirmOrder() {
     if (
-      !selectedDish ||
+      cart.length === 0 ||
       !clientSession.user ||
       clientSession.user.role !== "client" ||
       requiresLogin ||
-      !isValidQuantity ||
       isSubmittingOrder ||
       orderRetryAfterSeconds > 0
     ) {
@@ -513,14 +772,24 @@ function HomeContent() {
     }
 
     const orderRequest = {
-      dishId: selectedDish.id,
-      quantity: parsedQuantity,
+      items: cart
+        .map((item) => ({
+          dishId: item.dish.id.toLowerCase(),
+          quantity: item.quantity,
+        }))
+        .sort((left, right) =>
+          left.dishId < right.dishId ? -1 : left.dishId > right.dishId ? 1 : 0,
+        ),
       fulfillmentType,
     };
     const fingerprint = JSON.stringify(orderRequest);
     const pendingRequest = getPendingOrderRequest(
       fingerprint,
       pendingOrderRequest.current,
+      readPendingOrderRequest(),
+      orderRequest.items,
+      fulfillmentType,
+      () => crypto.randomUUID(),
     );
     pendingOrderRequest.current = pendingRequest;
     persistPendingOrderRequest(pendingRequest);
@@ -572,9 +841,14 @@ function HomeContent() {
       if (
         !isRecord(result) ||
         result.success !== true ||
+        typeof result.orderId !== "string" ||
+        !UUID_PATTERN.test(result.orderId) ||
         typeof result.orderNumber !== "string" ||
         typeof result.status !== "string" ||
-        typeof result.totalAmount !== "string"
+        typeof result.totalAmount !== "string" ||
+        typeof result.cancellationRemainingMs !== "number" ||
+        !Number.isSafeInteger(result.cancellationRemainingMs) ||
+        result.cancellationRemainingMs < 0
       ) {
         throw new Error("Përgjigjja për porosinë nuk ishte e vlefshme.");
       }
@@ -583,10 +857,17 @@ function HomeContent() {
         pendingOrderRequest.current = null;
       }
       clearStoredPendingOrderRequest(idempotencyKey);
+      dispatchCart({ type: "clear" });
+      cancellationDeadline.current =
+        window.performance.now() + result.cancellationRemainingMs;
+      setCancellationRemainingMs(result.cancellationRemainingMs);
+      setCancellationError("");
       setOrderResult({
+        orderId: result.orderId,
         orderNumber: result.orderNumber,
         status: result.status,
         totalAmount: result.totalAmount,
+        cancellationRemainingMs: result.cancellationRemainingMs,
       });
       setModalView("success");
     } catch (error) {
@@ -597,6 +878,79 @@ function HomeContent() {
       );
     } finally {
       setIsSubmittingOrder(false);
+    }
+  }
+
+  async function handleCancelOrder() {
+    if (
+      !orderResult ||
+      orderResult.status !== "pending" ||
+      cancellationRemainingMs <= 0 ||
+      isCancellingOrder
+    ) {
+      return;
+    }
+
+    setIsCancellingOrder(true);
+    setCancellationError("");
+    try {
+      const response = await fetch("/api/orders", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ orderId: orderResult.orderId }),
+      });
+
+      let result: unknown = null;
+      try {
+        result = await response.json();
+      } catch {
+        result = null;
+      }
+
+      if (response.status === 409) {
+        setCancellationRemainingMs(0);
+        const currentStatus =
+          isRecord(result) && typeof result.status === "string"
+            ? [
+                "pending",
+                "confirmed",
+                "preparing",
+                "ready",
+                "completed",
+                "cancelled",
+              ].find((status) => status === result.status)
+            : undefined;
+        if (currentStatus) {
+          setOrderResult((current) =>
+            current ? { ...current, status: currentStatus } : current,
+          );
+        }
+      }
+
+      if (
+        !response.ok ||
+        !isRecord(result) ||
+        result.success !== true ||
+        result.orderId !== orderResult.orderId ||
+        result.status !== "cancelled"
+      ) {
+        throw new Error(
+          isRecord(result) && typeof result.error === "string"
+            ? result.error
+            : "Porosia nuk mund të anulohej.",
+        );
+      }
+
+      setOrderResult((current) =>
+        current ? { ...current, status: "cancelled" } : current,
+      );
+      setCancellationRemainingMs(0);
+    } catch (error) {
+      setCancellationError(
+        error instanceof Error ? error.message : "Porosia nuk mund të anulohej.",
+      );
+    } finally {
+      setIsCancellingOrder(false);
     }
   }
 
@@ -744,6 +1098,25 @@ function HomeContent() {
           </div>
         </div>
 
+        {cart.length > 0 && (
+          <div className="mb-6 flex flex-col gap-3 rounded-2xl border border-[#c6a15b]/40 bg-[#1a1815] p-4 sm:flex-row sm:items-center sm:justify-between sm:px-5">
+            <p className="text-sm text-[#f5efe4]">
+              Shporta: {cartItemCount}{" "}
+              {cartItemCount === 1 ? "artikull" : "artikuj"} ·{" "}
+              <span className="font-semibold text-[#c6a15b]">
+                {formatCents(cartTotalCents)}
+              </span>
+            </p>
+            <button
+              type="button"
+              onClick={openCart}
+              className="w-full border border-[#c6a15b] px-4 py-2.5 text-xs font-semibold uppercase tracking-[0.14em] text-[#c6a15b] transition hover:bg-[#c6a15b] hover:text-[#11100e] sm:w-auto"
+            >
+              Shiko shportën
+            </button>
+          </div>
+        )}
+
         {favoriteError && (
           <p
             className="mb-5 rounded-xl border border-amber-400/40 bg-amber-400/10 px-4 py-3 text-sm text-amber-100"
@@ -843,16 +1216,16 @@ function HomeContent() {
                     </p>
                   </div>
                   <span className="mt-4 text-sm font-semibold text-[#c6a15b]">
-                    {dish.price ?? "Çmimi nuk është caktuar"}
+                    {formatPrice(dish.price) ?? "Çmimi nuk është caktuar"}
                   </span>
                   <button
                     type="button"
                     onClick={() => handleOrder(dish)}
-                    disabled={dish.price === null}
+                    disabled={formatPrice(dish.price) === null}
                     className="mt-4 w-full rounded-lg border border-[#c6a15b] px-3 py-2 text-xs font-semibold uppercase tracking-[0.16em] text-[#c6a15b] transition hover:bg-[#c6a15b] hover:text-[#11100e] focus:outline-none focus:ring-2 focus:ring-[#c6a15b] focus:ring-offset-2 focus:ring-offset-[#1a1815] disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent disabled:hover:text-[#c6a15b]"
-                    aria-label={`Porosit ${dish.name}`}
+                    aria-label={`Shto ${dish.name} në shportë`}
                   >
-                    Porosit
+                    <span aria-hidden="true">+</span> Shto në shportë
                   </button>
                 </div>
                 <div className="relative order-2 w-32 shrink-0 overflow-hidden bg-[#2a2722] sm:w-36">
@@ -889,7 +1262,7 @@ function HomeContent() {
       </footer>
 
       {selectedDish &&
-        selectedDish.price !== null &&
+        formatPrice(selectedDish.price) !== null &&
         modalView !== "closed" && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/75 px-4 py-6 backdrop-blur-sm sm:px-6"
@@ -920,7 +1293,7 @@ function HomeContent() {
                 id="order-modal-title"
                 className="mt-3 text-2xl font-light tracking-tight text-[#f5efe4] sm:text-3xl"
               >
-                {selectedDish.name}
+                Shporta
               </h2>
             </div>
 
@@ -951,6 +1324,88 @@ function HomeContent() {
                     provoni përsëri.
                   </p>
                 )}
+                {cart.length === 0 ? (
+                  <p className="rounded-xl border border-dashed border-[#5d5549] px-4 py-5 text-sm text-[#a9a39a]">
+                    Shporta është bosh. Shtoni ushqime nga menuja.
+                  </p>
+                ) : (
+                  <section
+                    aria-label="Përmbledhja e shportës"
+                    className="space-y-3 rounded-2xl border border-[#4b4439] bg-[#11100e] p-4"
+                  >
+                    <ul className="space-y-3">
+                      {cart.map((item) => {
+                        const unitPriceCents = Math.round(
+                          Number(item.dish.price) * 100,
+                        );
+                        return (
+                          <li
+                            key={item.dish.id}
+                            className="border-b border-[#3b3731] pb-3 last:border-0 last:pb-0"
+                          >
+                            <div className="flex items-start justify-between gap-3">
+                              <div className="min-w-0">
+                                <p className="break-words text-sm font-medium text-[#f5efe4]">
+                                  {item.dish.name}
+                                </p>
+                                <p className="mt-1 text-xs text-[#a9a39a]">
+                                  {formatCents(unitPriceCents)} / njësi ·{" "}
+                                  {formatCents(unitPriceCents * item.quantity)}
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => removeCartItem(item.dish.id)}
+                                className="shrink-0 px-2 py-1 text-xs text-red-200 transition hover:text-red-100"
+                                aria-label={`Largo ${item.dish.name} nga shporta`}
+                              >
+                                Largo
+                              </button>
+                            </div>
+                            <div
+                              className="mt-3 flex items-center gap-3"
+                              aria-label={`Sasia e ${item.dish.name}`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  changeCartQuantity(item.dish.id, -1)
+                                }
+                                className="flex size-9 items-center justify-center rounded-full border border-[#5d5549] text-lg text-[#f5efe4] transition hover:border-[#c6a15b] hover:text-[#c6a15b]"
+                                aria-label={`Zvogëlo sasinë e ${item.dish.name}`}
+                              >
+                                −
+                              </button>
+                              <span
+                                className="min-w-6 text-center text-sm text-[#f5efe4]"
+                                aria-live="polite"
+                              >
+                                {item.quantity}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  changeCartQuantity(item.dish.id, 1)
+                                }
+                                disabled={item.quantity >= 100}
+                                className="flex size-9 items-center justify-center rounded-full border border-[#5d5549] text-lg text-[#f5efe4] transition hover:border-[#c6a15b] hover:text-[#c6a15b] disabled:cursor-not-allowed disabled:opacity-40"
+                                aria-label={`Rrit sasinë e ${item.dish.name}`}
+                              >
+                                +
+                              </button>
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                    <div className="flex justify-between border-t border-[#4b4439] pt-3 text-sm">
+                      <span className="text-[#a9a39a]">Totali i shportës</span>
+                      <span className="font-semibold text-[#c6a15b]">
+                        {formatCents(cartTotalCents)}
+                      </span>
+                    </div>
+                  </section>
+                )}
                 {clientSession.isCheckingSession &&
                 !clientSession.user &&
                 !requiresLogin ? (
@@ -973,7 +1428,12 @@ function HomeContent() {
                             <button
                               type="button"
                               aria-pressed={fulfillmentType === "standard"}
-                              onClick={() => setFulfillmentType("standard")}
+                              onClick={() =>
+                                dispatchCart({
+                                  type: "set-fulfillment",
+                                  fulfillmentType: "standard",
+                                })
+                              }
                               className={`rounded-xl border px-4 py-3 text-sm transition ${
                                 fulfillmentType === "standard"
                                   ? "border-[#c6a15b] bg-[#c6a15b]/10 text-[#f5efe4]"
@@ -986,7 +1446,12 @@ function HomeContent() {
                               <button
                                 type="button"
                                 aria-pressed={fulfillmentType === "delivery"}
-                                onClick={() => setFulfillmentType("delivery")}
+                                onClick={() =>
+                                  dispatchCart({
+                                    type: "set-fulfillment",
+                                    fulfillmentType: "delivery",
+                                  })
+                                }
                                 className={`rounded-xl border px-4 py-3 text-sm transition ${
                                   fulfillmentType === "delivery"
                                     ? "border-[#c6a15b] bg-[#c6a15b]/10 text-[#f5efe4]"
@@ -998,38 +1463,11 @@ function HomeContent() {
                             )}
                           </div>
                         </fieldset>
-                        <div className="space-y-2">
-                          <label
-                            htmlFor="order-quantity"
-                            className="block text-xs font-medium uppercase tracking-[0.14em] text-[#d8d0c3]"
-                          >
-                            Sasia
-                          </label>
-                          <input
-                            id="order-quantity"
-                            type="number"
-                            min={1}
-                            max={100}
-                            step={1}
-                            value={quantity}
-                            onChange={(event) => {
-                              setQuantity(event.currentTarget.value);
-                              setOrderError("");
-                            }}
-                            aria-invalid={!isValidQuantity}
-                            className="w-full rounded-xl border border-[#5d5549] bg-[#11100e] px-4 py-3 text-sm text-[#f5efe4] outline-none transition focus:border-[#c6a15b]"
-                          />
-                          {!isValidQuantity && (
-                            <p className="text-xs text-red-200" role="alert">
-                              Sasia duhet të jetë numër i plotë nga 1 deri në 100.
-                            </p>
-                          )}
-                        </div>
                         <button
                           type="button"
                           onClick={() => void handleConfirmOrder()}
                           disabled={
-                            !isValidQuantity ||
+                            cart.length === 0 ||
                             isSubmittingOrder ||
                             orderRetryAfterSeconds > 0
                           }
@@ -1282,7 +1720,11 @@ function HomeContent() {
                       </div>
                       <div className="flex justify-between gap-4">
                         <dt className="text-[#a9a39a]">Statusi</dt>
-                        <dd className="text-[#f5efe4]">{orderResult.status}</dd>
+                        <dd className="text-[#f5efe4]">
+                          {orderResult.status === "cancelled"
+                            ? "E anuluar"
+                            : orderResult.status}
+                        </dd>
                       </div>
                       <div className="flex justify-between gap-4">
                         <dt className="text-[#a9a39a]">Totali</dt>
@@ -1292,6 +1734,46 @@ function HomeContent() {
                         </dd>
                       </div>
                     </dl>
+                    {orderResult.status === "cancelled" ? (
+                      <p
+                        role="status"
+                        className="rounded-xl border border-red-400/40 bg-red-950/30 px-4 py-3 text-sm text-red-200"
+                      >
+                        Porosia u anulua. Stoku nuk u zbrit.
+                      </p>
+                    ) : orderResult.status === "pending" &&
+                      clientSession.user?.role === "client" ? (
+                      <div className="space-y-3">
+                        {cancellationError && (
+                          <p
+                            role="alert"
+                            className="rounded-xl border border-red-500/40 bg-red-950/40 px-4 py-3 text-sm text-red-200"
+                          >
+                            {cancellationError}
+                          </p>
+                        )}
+                        <p
+                          className="text-center text-xs text-[#a9a39a]"
+                          aria-live="polite"
+                        >
+                          {cancellationRemainingMs > 0
+                            ? `Mund ta anuloni brenda ${Math.ceil(cancellationRemainingMs / 1000)} sekondave, para se kuzhinieri ta pranojë.`
+                            : "Afati 20-sekondësh për anulim ka përfunduar."}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => void handleCancelOrder()}
+                          disabled={
+                            isCancellingOrder || cancellationRemainingMs <= 0
+                          }
+                          className="w-full rounded-xl border border-red-400/60 px-5 py-3 text-sm font-semibold text-red-200 transition hover:bg-red-400/10 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          {isCancellingOrder
+                            ? "Duke anuluar..."
+                            : "Anulo porosinë"}
+                        </button>
+                      </div>
+                    ) : null}
                     <button
                       type="button"
                       onClick={() => setModalView("closed")}

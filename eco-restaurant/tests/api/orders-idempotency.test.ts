@@ -1,4 +1,5 @@
-import { NextRequest } from "next/server";
+import { createHash } from "node:crypto";
+import { NextRequest, NextResponse } from "next/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { POST } from "@/app/api/orders/route";
 import { GET as getMenu } from "@/app/api/menu/route";
@@ -42,9 +43,20 @@ vi.mock("@neondatabase/serverless", () => {
 
 const CLIENT_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const DISH_ID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+const SECOND_DISH_ID = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+const MISSING_DISH_ID = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
 const IDEMPOTENCY_KEY = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
 const SESSION_TOKEN = "test-session-token";
 const DISH = { id: DISH_ID, name: "Test dish", price: "12.50" };
+const SECOND_DISH = {
+  id: SECOND_DISH_ID,
+  name: "Second test dish",
+  price: "3.25",
+};
+const DISHES = new Map([
+  [DISH_ID, DISH],
+  [SECOND_DISH_ID, SECOND_DISH],
+]);
 const MENU_DISH = {
   id: DISH_ID,
   slug: "test-dish",
@@ -86,8 +98,17 @@ type ParallelLookupBarrier = {
 
 type PostResponseBody = {
   success: boolean;
+  orderId?: string;
   orderNumber?: string;
+  totalAmount?: string;
+  cancellationRemainingMs?: number;
   error?: string;
+};
+
+type TestDish = {
+  id: string;
+  name: string;
+  price: string;
 };
 
 const store: { orders: StoredOrder[]; items: StoredOrderItem[] } = {
@@ -98,6 +119,7 @@ const store: { orders: StoredOrder[]; items: StoredOrderItem[] } = {
 let nextOrderNumber = 1000;
 let parallelLookupBarrier: ParallelLookupBarrier | null = null;
 let dishIsActive = true;
+let inactiveDishIds = new Set<string>();
 let deactivateAfterDishLookup = false;
 const dishLookupQueries: string[] = [];
 const menuDishQueries: string[] = [];
@@ -116,38 +138,59 @@ const mockDatabase = {
       !statement ||
       !statement.text.includes("INSERT INTO orders") ||
       !statement.text.includes("INSERT INTO order_items") ||
+      !statement.text.includes("FROM jsonb_array_elements($1::jsonb)") ||
+      !statement.text.includes("selected_dishes") ||
+      !statement.text.includes("created_items") ||
       !statement.text.includes(
         "ON CONFLICT (client_id, idempotency_key)",
       ) ||
       !statement.text.includes("DO NOTHING") ||
-      !statement.text.includes("FROM created_order") ||
-      !statement.text.includes("AND is_active = TRUE")
+      !statement.text.includes("dishes.is_active = TRUE")
     ) {
       throw new Error("Unexpected transaction in idempotency test.");
     }
 
     const [
-      dishId,
+      serializedItems,
       orderId,
       clientId,
-      quantity,
-      ,
+      fulfillmentType,
       idempotencyKey,
       requestHash,
     ] = statement.params;
+    const requestedItems: unknown = JSON.parse(String(serializedItems));
 
     if (
-      typeof dishId !== "string" ||
+      !Array.isArray(requestedItems) ||
+      !requestedItems.every(
+        (item) =>
+          typeof item === "object" &&
+          item !== null &&
+          "dishId" in item &&
+          typeof item.dishId === "string" &&
+          "quantity" in item &&
+          typeof item.quantity === "number",
+      ) ||
       typeof orderId !== "string" ||
       typeof clientId !== "string" ||
-      typeof quantity !== "number" ||
+      typeof fulfillmentType !== "string" ||
       typeof idempotencyKey !== "string" ||
       typeof requestHash !== "string"
     ) {
       throw new Error("Unexpected transaction parameters in idempotency test.");
     }
 
-    if (!dishIsActive) {
+    const transactionDishes = requestedItems.map((item) =>
+      DISHES.get(item.dishId),
+    );
+    if (
+      !dishIsActive ||
+      transactionDishes.some(
+        (dish, index) =>
+          !dish ||
+          inactiveDishIds.has(requestedItems[index]?.dishId ?? ""),
+      )
+    ) {
       return [[]];
     }
 
@@ -168,22 +211,41 @@ const mockDatabase = {
       requestHash,
       orderNumber,
       status: "pending",
-      totalAmount: (Number(DISH.price) * quantity).toFixed(2),
+      totalAmount: requestedItems
+        .reduce(
+          (total, item, index) =>
+            total +
+            Number(transactionDishes[index]?.price) * item.quantity,
+          0,
+        )
+        .toFixed(2),
     };
 
     store.orders.push(order);
-    store.items.push({
-      orderId,
-      dishId,
-      dishName: DISH.name,
-      quantity,
-      unitPrice: DISH.price,
-    });
+    store.items.push(
+      ...requestedItems.map((item, index) => {
+        const dish = transactionDishes[index];
+        if (!dish) {
+          throw new Error("Transaction allowed a missing dish.");
+        }
+
+        return {
+          orderId,
+          dishId: dish.id,
+          dishName: dish.name,
+          quantity: item.quantity,
+          unitPrice: dish.price,
+        };
+      }),
+    );
 
     return [[{
+      order_id: order.id,
       order_number: order.orderNumber,
       status: order.status,
       total_amount: order.totalAmount,
+      cancellation_remaining_ms: "20000",
+      created_item_count: requestedItems.length,
     }]];
   }),
 };
@@ -195,7 +257,10 @@ function getStringParam(value: unknown): string {
   return value;
 }
 
-function createRequest(quantity: number): NextRequest {
+function createRequest(
+  items: unknown,
+  fulfillmentType: "standard" | "delivery" = "standard",
+): NextRequest {
   return new NextRequest("http://localhost/api/orders", {
     method: "POST",
     headers: {
@@ -203,7 +268,7 @@ function createRequest(quantity: number): NextRequest {
       "content-type": "application/json",
       "Idempotency-Key": IDEMPOTENCY_KEY,
     },
-    body: JSON.stringify({ dishId: DISH_ID, quantity }),
+    body: JSON.stringify({ items, fulfillmentType }),
   });
 }
 
@@ -227,6 +292,7 @@ beforeEach(() => {
   nextOrderNumber = 1000;
   parallelLookupBarrier = null;
   dishIsActive = true;
+  inactiveDishIds = new Set();
   deactivateAfterDishLookup = false;
   dishLookupQueries.length = 0;
   menuDishQueries.length = 0;
@@ -254,10 +320,12 @@ beforeEach(() => {
         );
         const lookupResult = existingOrder
           ? [{
+              id: existingOrder.id,
               order_number: existingOrder.orderNumber,
               status: existingOrder.status,
               total_amount: existingOrder.totalAmount,
               idempotency_request_hash: existingOrder.requestHash,
+              cancellation_remaining_ms: "20000",
             }]
           : [];
 
@@ -282,7 +350,7 @@ beforeEach(() => {
         query.includes("INNER JOIN food_categories")
       ) {
         menuDishQueries.push(query);
-        return dishIsActive ? [MENU_DISH] : [];
+        return dishIsActive && inactiveDishIds.size === 0 ? [MENU_DISH] : [];
       }
 
       if (
@@ -290,12 +358,26 @@ beforeEach(() => {
         query.includes("price::text AS price")
       ) {
         dishLookupQueries.push(query);
-        const isActiveDuringLookup = dishIsActive;
+        const ids = params[0];
+        if (!Array.isArray(ids) || !ids.every((id) => typeof id === "string")) {
+          throw new Error("Expected requested dish IDs as an array.");
+        }
+
+        const rows = ids
+          .map((id) => DISHES.get(id.toLowerCase()))
+          .filter(
+            (dish): dish is TestDish =>
+              Boolean(
+                dish &&
+                  dishIsActive &&
+                  !inactiveDishIds.has(dish.id.toLowerCase()),
+              ),
+          );
         if (deactivateAfterDishLookup) {
           dishIsActive = false;
           deactivateAfterDishLookup = false;
         }
-        return isActiveDuringLookup ? [DISH] : [];
+        return rows;
       }
 
       if (query.includes("SELECT delivery_enabled FROM restaurant_settings")) {
@@ -313,83 +395,278 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("POST /api/orders idempotency", () => {
-  it("stops before order queries when the rate limiter returns 429", async () => {
-    vi.mocked(enforceRateLimit).mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({ success: false, error: "Rate limited." }),
-        { status: 429, headers: { "Retry-After": "30" } },
-      ) as never,
+describe("POST /api/orders cart and idempotency", () => {
+  it("replays a committed legacy single-item order using the same key", async () => {
+    const requestHash = createHash("sha256")
+      .update(
+        JSON.stringify({
+          dishId: DISH_ID,
+          quantity: 2,
+          fulfillmentType: "standard",
+        }),
+      )
+      .digest("hex");
+    store.orders.push({
+      id: "ffffffff-ffff-4fff-8fff-ffffffffffff",
+      clientId: CLIENT_ID,
+      idempotencyKey: IDEMPOTENCY_KEY,
+      requestHash,
+      orderNumber: "900",
+      status: "pending",
+      totalAmount: "25.00",
+    });
+    store.items.push({
+      orderId: "ffffffff-ffff-4fff-8fff-ffffffffffff",
+      dishId: DISH_ID,
+      dishName: DISH.name,
+      quantity: 2,
+      unitPrice: DISH.price,
+    });
+
+    const response = await POST(
+      createRequest([{ dishId: DISH_ID, quantity: 2 }]),
+    );
+    const body = await getResponseBody(response);
+
+    expect(response.status).toBe(200);
+    expect(body.orderNumber).toBe("900");
+    expect(body.totalAmount).toBe("25.00");
+    expect(mockDatabase.transaction).not.toHaveBeenCalled();
+    expect(store.orders).toHaveLength(1);
+    expect(store.items).toHaveLength(1);
+  });
+
+  it("does not accept a legacy key for different single-item content", async () => {
+    const requestHash = createHash("sha256")
+      .update(
+        JSON.stringify({
+          dishId: DISH_ID,
+          quantity: 2,
+          fulfillmentType: "standard",
+        }),
+      )
+      .digest("hex");
+    store.orders.push({
+      id: "ffffffff-ffff-4fff-8fff-ffffffffffff",
+      clientId: CLIENT_ID,
+      idempotencyKey: IDEMPOTENCY_KEY,
+      requestHash,
+      orderNumber: "900",
+      status: "pending",
+      totalAmount: "25.00",
+    });
+
+    const response = await POST(
+      createRequest([{ dishId: DISH_ID, quantity: 1 }]),
+    );
+    const body = await getResponseBody(response);
+
+    expect(response.status).toBe(409);
+    expect(body.success).toBe(false);
+    expect(mockDatabase.transaction).not.toHaveBeenCalled();
+    expect(store.orders).toHaveLength(1);
+    expect(store.items).toHaveLength(0);
+  });
+
+  it("returns 429 before creating an order when rate limited", async () => {
+    vi.mocked(enforceRateLimit).mockResolvedValue(
+      NextResponse.json(
+        { success: false, error: "Too many requests." },
+        {
+          status: 429,
+          headers: {
+            "Retry-After": "30",
+            "Cache-Control": "no-store",
+          },
+        },
+      ),
     );
 
-    const response = await POST(createRequest(1));
+    const response = await POST(
+      createRequest([{ dishId: DISH_ID, quantity: 1 }]),
+    );
 
     expect(response.status).toBe(429);
     expect(response.headers.get("Retry-After")).toBe("30");
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
     expect(mockDatabase.transaction).not.toHaveBeenCalled();
     expect(store.orders).toHaveLength(0);
     expect(store.items).toHaveLength(0);
   });
 
-  it("rejects an inactive dish before attempting to create an order", async () => {
-    dishIsActive = false;
-
-    const response = await POST(createRequest(1));
-
-    expect(response.status).toBe(404);
-    expect(dishLookupQueries[0]).toContain("AND is_active = TRUE");
-    expect(mockDatabase.transaction).not.toHaveBeenCalled();
-    expect(store.orders).toHaveLength(0);
-    expect(store.items).toHaveLength(0);
-  });
-
-  it("does not create an order if a dish becomes inactive before the transaction", async () => {
-    deactivateAfterDishLookup = true;
-
-    const response = await POST(createRequest(1));
+  it("creates a single-item order with the server-side price", async () => {
+    const response = await POST(
+      createRequest([{ dishId: DISH_ID, quantity: 2 }]),
+    );
     const body = await getResponseBody(response);
 
-    expect(dishLookupQueries[0]).toContain("AND is_active = TRUE");
-    expect(mockDatabase.transaction).toHaveBeenCalledTimes(1);
-    expect(response.status).toBe(409);
-    expect(body.success).toBe(false);
+    expect(response.status).toBe(201);
+    expect(body.totalAmount).toBe("25.00");
+    expect(store.orders).toHaveLength(1);
+    expect(store.items).toHaveLength(1);
+    expect(store.items[0]?.unitPrice).toBe(DISH.price);
+    expect(store.items[0]?.quantity).toBe(2);
+  });
+
+  it("creates multiple distinct order items in one order and totals them", async () => {
+    const response = await POST(
+      createRequest([
+        { dishId: DISH_ID, quantity: 2 },
+        { dishId: SECOND_DISH_ID, quantity: 1 },
+      ]),
+    );
+    const body = await getResponseBody(response);
+
+    expect(response.status).toBe(201);
+    expect(body.totalAmount).toBe("28.25");
+    expect(store.orders).toHaveLength(1);
+    expect(store.items).toHaveLength(2);
+    expect(store.items.map((item) => item.quantity)).toEqual([2, 1]);
+    expect(store.items.map((item) => item.unitPrice)).toEqual([
+      DISH.price,
+      SECOND_DISH.price,
+    ]);
+  });
+
+  it("rejects an inactive or missing dish without a partial order", async () => {
+    inactiveDishIds.add(SECOND_DISH_ID);
+
+    const response = await POST(
+      createRequest([
+        { dishId: DISH_ID, quantity: 1 },
+        { dishId: SECOND_DISH_ID, quantity: 1 },
+      ]),
+    );
+
+    expect(response.status).toBe(404);
+    expect(mockDatabase.transaction).not.toHaveBeenCalled();
+    expect(store.orders).toHaveLength(0);
+    expect(store.items).toHaveLength(0);
+
+    inactiveDishIds.clear();
+    const missingResponse = await POST(
+      createRequest([
+        { dishId: DISH_ID, quantity: 1 },
+        { dishId: MISSING_DISH_ID, quantity: 1 },
+      ]),
+    );
+    expect(missingResponse.status).toBe(404);
     expect(store.orders).toHaveLength(0);
     expect(store.items).toHaveLength(0);
   });
 
-  it("replays the existing order for the same key and content", async () => {
-    const firstResponse = await POST(createRequest(2));
+  it("rejects invalid quantities, duplicate dishes, and client-supplied prices", async () => {
+    const invalidQuantities: unknown[][] = [
+      [{ dishId: DISH_ID, quantity: 0 }],
+      [{ dishId: DISH_ID, quantity: 101 }],
+      [{ dishId: DISH_ID, quantity: 1.5 }],
+    ];
+
+    for (const items of invalidQuantities) {
+      const response = await POST(createRequest(items));
+      expect(response.status).toBe(400);
+    }
+
+    const duplicateResponse = await POST(
+      createRequest([
+        { dishId: DISH_ID, quantity: 1 },
+        { dishId: DISH_ID.toUpperCase(), quantity: 2 },
+      ]),
+    );
+    expect(duplicateResponse.status).toBe(400);
+
+    const priceResponse = await POST(
+      new NextRequest("http://localhost/api/orders", {
+        method: "POST",
+        headers: {
+          cookie: `eco_restaurant_session=${SESSION_TOKEN}`,
+          "content-type": "application/json",
+          "Idempotency-Key": IDEMPOTENCY_KEY,
+        },
+        body: JSON.stringify({
+          items: [{ dishId: DISH_ID, quantity: 1, price: 0.01 }],
+        }),
+      }),
+    );
+    expect(priceResponse.status).toBe(400);
+    expect(mockDatabase.transaction).not.toHaveBeenCalled();
+    expect(store.orders).toHaveLength(0);
+    expect(store.items).toHaveLength(0);
+  });
+
+  it("replays reordered multi-item requests with one idempotency key", async () => {
+    const firstResponse = await POST(
+      createRequest([
+        { dishId: DISH_ID, quantity: 2 },
+        { dishId: SECOND_DISH_ID, quantity: 1 },
+      ]),
+    );
     const firstBody = await getResponseBody(firstResponse);
-    const retryResponse = await POST(createRequest(2));
+    const retryResponse = await POST(
+      createRequest([
+        { dishId: SECOND_DISH_ID, quantity: 1 },
+        { dishId: DISH_ID, quantity: 2 },
+      ]),
+    );
     const retryBody = await getResponseBody(retryResponse);
 
     expect(firstResponse.status).toBe(201);
     expect(retryResponse.status).toBe(200);
     expect(retryBody.orderNumber).toBe(firstBody.orderNumber);
     expect(store.orders).toHaveLength(1);
-    expect(store.items).toHaveLength(1);
-    expect(store.items[0]?.quantity).toBe(2);
+    expect(store.items).toHaveLength(2);
   });
 
-  it("returns 409 and creates nothing extra when content changes", async () => {
-    const firstResponse = await POST(createRequest(1));
-    const conflictResponse = await POST(createRequest(2));
+  it("returns 409 when the same key is reused for different cart content", async () => {
+    const firstResponse = await POST(
+      createRequest([
+        { dishId: DISH_ID, quantity: 1 },
+        { dishId: SECOND_DISH_ID, quantity: 1 },
+      ]),
+    );
+    const conflictResponse = await POST(
+      createRequest([
+        { dishId: DISH_ID, quantity: 2 },
+        { dishId: SECOND_DISH_ID, quantity: 1 },
+      ]),
+    );
     const conflictBody = await getResponseBody(conflictResponse);
 
     expect(firstResponse.status).toBe(201);
     expect(conflictResponse.status).toBe(409);
     expect(conflictBody.success).toBe(false);
     expect(store.orders).toHaveLength(1);
-    expect(store.items).toHaveLength(1);
-    expect(store.items[0]?.quantity).toBe(1);
+    expect(store.items).toHaveLength(2);
   });
 
-  it("creates only one order and one item set for parallel requests", async () => {
+  it("does not create any order if a dish becomes inactive before transaction", async () => {
+    deactivateAfterDishLookup = true;
+
+    const response = await POST(
+      createRequest([
+        { dishId: DISH_ID, quantity: 1 },
+        { dishId: SECOND_DISH_ID, quantity: 1 },
+      ]),
+    );
+    const body = await getResponseBody(response);
+
+    expect(response.status).toBe(409);
+    expect(body.success).toBe(false);
+    expect(mockDatabase.transaction).toHaveBeenCalledTimes(1);
+    expect(store.orders).toHaveLength(0);
+    expect(store.items).toHaveLength(0);
+  });
+
+  it("creates only one multi-item order for parallel requests with the same key", async () => {
     enableParallelInitialLookups();
 
+    const items = [
+      { dishId: DISH_ID, quantity: 3 },
+      { dishId: SECOND_DISH_ID, quantity: 2 },
+    ];
     const responses = await Promise.all([
-      POST(createRequest(3)),
-      POST(createRequest(3)),
+      POST(createRequest(items)),
+      POST(createRequest(items)),
     ]);
     const bodies = await Promise.all(responses.map(getResponseBody));
 
@@ -399,8 +676,7 @@ describe("POST /api/orders idempotency", () => {
     ]);
     expect(bodies[0]?.orderNumber).toBe(bodies[1]?.orderNumber);
     expect(store.orders).toHaveLength(1);
-    expect(store.items).toHaveLength(1);
-    expect(store.items[0]?.quantity).toBe(3);
+    expect(store.items).toHaveLength(2);
     expect(mockDatabase.transaction).toHaveBeenCalledTimes(2);
   });
 });

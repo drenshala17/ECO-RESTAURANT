@@ -13,6 +13,7 @@ type OrderStatus =
 type OrderItem = {
   name: string;
   quantity: number;
+  unitPrice: string;
 };
 
 type OwnerOrderRow = {
@@ -51,12 +52,17 @@ function parseOrderItems(itemsJson: string): OrderItem[] {
       typeof item.name !== "string" ||
       typeof item.quantity !== "number" ||
       !Number.isInteger(item.quantity) ||
-      item.quantity < 1
+      item.quantity < 1 ||
+      typeof item.unitPrice !== "string"
     ) {
       throw new Error("Të dhënat e një artikulli të porosisë janë të pavlefshme.");
     }
 
-    return { name: item.name, quantity: item.quantity };
+    return {
+      name: item.name,
+      quantity: item.quantity,
+      unitPrice: item.unitPrice,
+    };
   });
 }
 
@@ -116,7 +122,8 @@ export async function GET(request: NextRequest) {
                  dishes.name,
                  'Pjatë e padisponueshme'
                ),
-               'quantity', order_items.quantity
+               'quantity', order_items.quantity,
+               'unitPrice', order_items.unit_price::text
              )
              ORDER BY order_items.created_at, order_items.id
            ) FILTER (WHERE order_items.id IS NOT NULL),

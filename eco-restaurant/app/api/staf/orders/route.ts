@@ -38,6 +38,11 @@ type OrderRow = {
   total_amount: string;
   created_at: string;
   items_json: string;
+  pending_count: string;
+  confirmed_count: string;
+  preparing_count: string;
+  ready_count: string;
+  cancelled_count: string;
 };
 
 type UpdatedOrderRow = {
@@ -47,7 +52,25 @@ type UpdatedOrderRow = {
   status: OrderStatus;
 };
 
-const ACTIVE_ORDER_LIMIT = 100;
+type InventoryAcceptanceRow = {
+  outcome:
+    | "accepted"
+    | "not_found"
+    | "conflict"
+    | "recipe_missing"
+    | "insufficient_stock"
+    | "unit_mismatch";
+  updated_order_id: string | null;
+  updated_client_id: string | null;
+  updated_order_number: string | null;
+  updated_status: OrderStatus | null;
+  issue_ingredient_name: string | null;
+  issue_ingredient_unit: string | null;
+  required_quantity: string | null;
+  available_quantity: string | null;
+};
+
+const ACTIVE_ORDERS_PER_SECTION_LIMIT = 25;
 
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -166,7 +189,7 @@ export async function GET(request: NextRequest) {
 
   try {
     const orders = await executeQuery<OrderRow>(
-      `WITH active_orders AS MATERIALIZED (
+      `WITH ranked_orders AS MATERIALIZED (
          SELECT
            orders.id,
            orders.order_number,
@@ -174,17 +197,52 @@ export async function GET(request: NextRequest) {
            orders.fulfillment_type,
            orders.status,
            orders.total_amount,
-           orders.created_at
+           orders.created_at,
+           (COUNT(*) FILTER (
+             WHERE orders.status = 'pending'::order_status
+           ) OVER ())::text AS pending_count,
+           (COUNT(*) FILTER (
+             WHERE orders.status = 'confirmed'::order_status
+           ) OVER ())::text AS confirmed_count,
+           (COUNT(*) FILTER (
+             WHERE orders.status = 'preparing'::order_status
+           ) OVER ())::text AS preparing_count,
+           (COUNT(*) FILTER (
+             WHERE orders.status = 'ready'::order_status
+           ) OVER ())::text AS ready_count,
+           (COUNT(*) FILTER (
+             WHERE orders.status = 'cancelled'::order_status
+           ) OVER ())::text AS cancelled_count,
+           ROW_NUMBER() OVER (
+             PARTITION BY orders.status
+             ORDER BY orders.created_at DESC, orders.id DESC
+           ) AS status_position
          FROM orders
          INNER JOIN users ON users.id = orders.client_id
          WHERE orders.status IN (
            'pending'::order_status,
            'confirmed'::order_status,
            'preparing'::order_status,
-           'ready'::order_status
+           'ready'::order_status,
+           'cancelled'::order_status
          )
-         ORDER BY orders.created_at DESC, orders.id DESC
-         LIMIT $1::integer
+       ),
+       active_orders AS MATERIALIZED (
+         SELECT
+           ranked_orders.id,
+           ranked_orders.order_number,
+           ranked_orders.client_name,
+           ranked_orders.fulfillment_type,
+           ranked_orders.status,
+           ranked_orders.total_amount,
+           ranked_orders.created_at,
+           ranked_orders.pending_count,
+           ranked_orders.confirmed_count,
+           ranked_orders.preparing_count,
+           ranked_orders.ready_count,
+           ranked_orders.cancelled_count
+         FROM ranked_orders
+         WHERE ranked_orders.status_position <= $1::integer
        )
        SELECT
          active_orders.id::text AS id,
@@ -211,12 +269,19 @@ export async function GET(request: NextRequest) {
          ) AS items_json
        FROM active_orders
        ORDER BY active_orders.created_at DESC, active_orders.id DESC`,
-      [ACTIVE_ORDER_LIMIT],
+      [ACTIVE_ORDERS_PER_SECTION_LIMIT],
     );
 
     return jsonResponse(
       {
         success: true,
+        counts: {
+          pending: Number(orders[0]?.pending_count ?? 0),
+          confirmed: Number(orders[0]?.confirmed_count ?? 0),
+          preparing: Number(orders[0]?.preparing_count ?? 0),
+          ready: Number(orders[0]?.ready_count ?? 0),
+          cancelled: Number(orders[0]?.cancelled_count ?? 0),
+        },
         orders: orders.map((order) => ({
           id: order.id,
           orderNumber: order.order_number,
@@ -292,19 +357,97 @@ export async function PATCH(request: NextRequest) {
   const expectedPreviousStatus = previousStatusByNext[nextStatus];
 
   try {
-    const updatedOrders = await executeQuery<UpdatedOrderRow>(
-      `UPDATE orders
-       SET status = $2::order_status,
-           updated_at = NOW()
-       WHERE id = $1::uuid
-         AND status = $3::order_status
-       RETURNING id::text AS id,
-                 client_id::text AS client_id,
-                 order_number::text AS order_number,
-                 status::text AS status`,
-      [orderId, nextStatus, expectedPreviousStatus],
-    );
-    const updatedOrder = updatedOrders[0];
+    let updatedOrder: UpdatedOrderRow | undefined;
+    if (nextStatus === "confirmed") {
+      const acceptanceResults = await executeQuery<InventoryAcceptanceRow>(
+        "SELECT * FROM accept_chef_order_with_inventory($1::uuid)",
+        [orderId],
+      );
+      const acceptance = acceptanceResults[0];
+
+      if (!acceptance) {
+        throw new Error("Përgjigjja e pranimit të porosisë është e pavlefshme.");
+      }
+
+      if (acceptance.outcome === "not_found") {
+        return jsonResponse(
+          { success: false, error: "Porosia nuk u gjet." },
+          404,
+        );
+      }
+
+      if (acceptance.outcome === "recipe_missing") {
+        return jsonResponse(
+          {
+            success: false,
+            error:
+              "Porosia nuk mund të pranohet: mungojnë recetat për një ose më shumë pjata.",
+          },
+          409,
+        );
+      }
+
+      if (acceptance.outcome === "insufficient_stock") {
+        return jsonResponse(
+          {
+            success: false,
+            error: `Stoku për ${acceptance.issue_ingredient_name} është i pamjaftueshëm. Nevojiten ${acceptance.required_quantity} ${acceptance.issue_ingredient_unit}; gjenden ${acceptance.available_quantity} ${acceptance.issue_ingredient_unit}.`,
+          },
+          409,
+        );
+      }
+
+      if (acceptance.outcome === "unit_mismatch") {
+        return jsonResponse(
+          {
+            success: false,
+            error: `Porosia nuk mund të pranohet: receta për ${acceptance.issue_ingredient_name} përdor njësi matëse të papajtueshme me inventarin (${acceptance.issue_ingredient_unit}).`,
+          },
+          409,
+        );
+      }
+
+      if (acceptance.outcome === "conflict") {
+        return jsonResponse(
+          {
+            success: false,
+            error: "Statusi i porosisë ka ndryshuar ose kalimi nuk lejohet.",
+          },
+          409,
+        );
+      }
+
+      if (
+        acceptance.outcome !== "accepted" ||
+        !acceptance.updated_order_id ||
+        !acceptance.updated_client_id ||
+        !acceptance.updated_order_number ||
+        !acceptance.updated_status
+      ) {
+        throw new Error("Përgjigjja e pranimit të porosisë është e pavlefshme.");
+      }
+
+      updatedOrder = {
+        id: acceptance.updated_order_id,
+        client_id: acceptance.updated_client_id,
+        order_number: acceptance.updated_order_number,
+        status: acceptance.updated_status,
+      };
+    } else {
+      const updatedOrders = await executeQuery<UpdatedOrderRow>(
+        `UPDATE orders
+         SET status = $2::order_status,
+             updated_at = NOW()
+         WHERE id = $1::uuid
+           AND status = $3::order_status
+         RETURNING id::text AS id,
+                   client_id::text AS client_id,
+                   order_number::text AS order_number,
+                   status::text AS status`,
+        [orderId, nextStatus, expectedPreviousStatus],
+      );
+      updatedOrder = updatedOrders[0];
+    }
 
     if (!updatedOrder) {
       const existingOrders = await executeQuery<{ id: string }>(

@@ -13,6 +13,7 @@ type OrderStatus =
 type OrderItem = {
   name: string;
   quantity: number;
+  unitPrice: string;
 };
 
 type OwnerOrder = {
@@ -41,6 +42,7 @@ const orderFilters: { label: string; value: OrderStatus | "all" }[] = [
   { label: "Në përgatitje", value: "preparing" },
   { label: "Gati", value: "ready" },
   { label: "Të përfunduara", value: "completed" },
+  { label: "Të anuluara", value: "cancelled" },
 ];
 
 const statusStyles: Record<OrderStatus, string> = {
@@ -69,7 +71,8 @@ function isOrderItem(value: unknown): value is OrderItem {
     typeof value.name === "string" &&
     typeof value.quantity === "number" &&
     Number.isInteger(value.quantity) &&
-    value.quantity > 0
+    value.quantity > 0 &&
+    typeof value.unitPrice === "string"
   );
 }
 
@@ -344,6 +347,12 @@ export default function OwnerOrdersPanel({
                       >
                         <span className="break-words text-[#f5efe4]">
                           {item.name} × {item.quantity}
+                        </span>
+                        <span className="text-right text-[#a9a39a]">
+                          {formatCurrency(item.unitPrice)} / njësi ·{" "}
+                          {formatCurrency(
+                            (Number(item.unitPrice) * item.quantity).toFixed(2),
+                          )}
                         </span>
                       </li>
                     ))}

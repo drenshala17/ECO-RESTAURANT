@@ -7,8 +7,7 @@ import {
 } from "@/lib/client-session";
 import StaffLogoutButton from "./logout-button";
 import ChefOrdersPanel from "./orders-panel";
-
-const inventoryAlerts = ["Përbërës që mungojnë", "Nivel i ulët"] as const;
+import ChefInventoryPanel from "./inventory-panel";
 
 export default async function ChefDashboardContent() {
   await connection();
@@ -71,19 +70,7 @@ export default async function ChefDashboardContent() {
             </h2>
           </div>
 
-          <div className="grid gap-4 md:grid-cols-2">
-            {inventoryAlerts.map((alert) => (
-              <article
-                key={alert}
-                className="rounded-2xl border border-[#4b4439] bg-[#1a1815] p-5 sm:p-6"
-              >
-                <h3 className="text-lg font-medium text-[#f5efe4]">{alert}</h3>
-                <p className="mt-4 rounded-xl border border-dashed border-[#5d5549] px-4 py-6 text-sm leading-6 text-[#a9a39a]">
-                  Të dhënat e inventarit nuk janë lidhur ende me këtë panel.
-                </p>
-              </article>
-            ))}
-          </div>
+          <ChefInventoryPanel />
         </section>
       </div>
     </main>
