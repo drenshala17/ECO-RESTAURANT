@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { findAndRenewClientSession, getSessionToken } from "@/lib/client-session";
 import { executeQuery } from "@/lib/db";
+import { enforceRateLimit, rateLimitRule } from "@/lib/rate-limit";
 
 type Authorization =
   | { userId: string; response: null }
@@ -124,6 +125,15 @@ export async function POST(request: NextRequest) {
     return authorization.response;
   }
 
+  const rateLimitResponse = await enforceRateLimit(request, (ip) => [
+    rateLimitRule("favorites:client:minute", authorization.userId, 60, 60),
+    rateLimitRule("favorites:client:10min", authorization.userId, 300, 600),
+    rateLimitRule("favorites:ip:minute", ip, 300, 60),
+  ]);
+  if (rateLimitResponse) {
+    return rateLimitResponse;
+  }
+
   const dishId = await readDishId(request);
   if (!dishId) {
     return jsonResponse(
@@ -170,6 +180,15 @@ export async function DELETE(request: NextRequest) {
   const authorization = await authorizeClient(request);
   if (authorization.response) {
     return authorization.response;
+  }
+
+  const rateLimitResponse = await enforceRateLimit(request, (ip) => [
+    rateLimitRule("favorites:client:minute", authorization.userId, 60, 60),
+    rateLimitRule("favorites:client:10min", authorization.userId, 300, 600),
+    rateLimitRule("favorites:ip:minute", ip, 300, 60),
+  ]);
+  if (rateLimitResponse) {
+    return rateLimitResponse;
   }
 
   const dishId = await readDishId(request);

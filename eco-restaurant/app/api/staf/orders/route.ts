@@ -9,6 +9,7 @@ import {
   sendOrderStatusPush,
   type OrderPushResult,
 } from "@/lib/web-push";
+import { enforceRateLimit, rateLimitRule } from "@/lib/rate-limit";
 
 type OrderStatus =
   | "pending"
@@ -242,6 +243,15 @@ export async function PATCH(request: NextRequest) {
   const authorization = await authorizeChef(request);
   if (authorization.response) {
     return authorization.response;
+  }
+
+  const rateLimitResponse = await enforceRateLimit(request, (ip) => [
+    rateLimitRule("staff-order-updates:staff:minute", authorization.staff.id, 60, 60),
+    rateLimitRule("staff-order-updates:staff:10min", authorization.staff.id, 300, 600),
+    rateLimitRule("staff-order-updates:ip:minute", ip, 300, 60),
+  ]);
+  if (rateLimitResponse) {
+    return rateLimitResponse;
   }
 
   let body: unknown;

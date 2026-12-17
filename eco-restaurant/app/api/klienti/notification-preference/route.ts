@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { findAndRenewClientSession, getSessionToken } from "@/lib/client-session";
 import { executeQuery } from "@/lib/db";
+import { enforceRateLimit, rateLimitRule } from "@/lib/rate-limit";
 
 type Authorization =
   | { userId: string; response: null }
@@ -99,6 +100,15 @@ export async function PUT(request: NextRequest) {
   const authorization = await authorizeClient(request);
   if (authorization.response) {
     return authorization.response;
+  }
+
+  const rateLimitResponse = await enforceRateLimit(request, (ip) => [
+    rateLimitRule("notification-preference:client:minute", authorization.userId, 10, 60),
+    rateLimitRule("notification-preference:client:hour", authorization.userId, 60, 3600),
+    rateLimitRule("notification-preference:ip:minute", ip, 300, 60),
+  ]);
+  if (rateLimitResponse) {
+    return rateLimitResponse;
   }
 
   let body: unknown;

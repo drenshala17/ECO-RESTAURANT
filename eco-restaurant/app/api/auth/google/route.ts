@@ -10,6 +10,7 @@ import {
   findAndRenewClientSession,
   getSessionToken,
 } from "@/lib/client-session";
+import { enforceRateLimit, rateLimitRule } from "@/lib/rate-limit";
 
 function redirectWithResult(
   dishId: string | null,
@@ -26,11 +27,40 @@ async function beginGoogleOAuth(
   const dishId = isValidDishId(requestedDishId) ? requestedDishId : null;
 
   try {
+    let linkedUserId: string | null = null;
     if (intent === "link") {
       const sessionToken = getSessionToken(request);
-      if (!sessionToken || !(await findAndRenewClientSession(sessionToken))) {
+      const user = sessionToken
+        ? await findAndRenewClientSession(sessionToken)
+        : null;
+      if (!user) {
         return redirectWithResult(dishId, "link_required");
       }
+      linkedUserId = user.id;
+    }
+
+    const rateLimitResponse = await enforceRateLimit(request, (ip) => [
+      rateLimitRule("google-oauth:ip:10min", ip, 20, 600),
+      rateLimitRule("google-oauth:ip:hour", ip, 100, 3600),
+      ...(linkedUserId
+        ? [
+            rateLimitRule(
+              "google-oauth:user:10min",
+              linkedUserId,
+              10,
+              600,
+            ),
+            rateLimitRule(
+              "google-oauth:user:hour",
+              linkedUserId,
+              60,
+              3600,
+            ),
+          ]
+        : []),
+    ]);
+    if (rateLimitResponse) {
+      return rateLimitResponse;
     }
 
     const { authorizationUrl, transaction } =

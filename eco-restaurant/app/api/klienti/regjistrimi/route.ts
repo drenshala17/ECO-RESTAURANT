@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import bcrypt from "bcrypt";
 import { executeQuery } from "@/lib/db";
+import { enforceRateLimit, rateLimitRule } from "@/lib/rate-limit";
 
 type RegistrationField = "emri" | "mbiemri" | "email" | "fjalekalimi";
 type RegistrationErrors = Partial<Record<RegistrationField, string>>;
@@ -27,6 +28,14 @@ export async function POST(request: Request) {
   try {
     body = await request.json();
   } catch {
+    const rateLimitResponse = await enforceRateLimit(request, (ip) => [
+      rateLimitRule("registration:ip:hour", ip, 10, 3600),
+      rateLimitRule("registration:ip:day", ip, 30, 86400),
+    ]);
+    if (rateLimitResponse) {
+      return rateLimitResponse;
+    }
+
     return NextResponse.json(
       { success: false, error: "Kërkesa duhet të përmbajë JSON të vlefshëm." },
       { status: 400 },
@@ -34,6 +43,14 @@ export async function POST(request: Request) {
   }
 
   if (!isRecord(body)) {
+    const rateLimitResponse = await enforceRateLimit(request, (ip) => [
+      rateLimitRule("registration:ip:hour", ip, 10, 3600),
+      rateLimitRule("registration:ip:day", ip, 30, 86400),
+    ]);
+    if (rateLimitResponse) {
+      return rateLimitResponse;
+    }
+
     return NextResponse.json(
       { success: false, error: "Të dhënat e regjistrimit janë të pavlefshme." },
       { status: 400 },
@@ -43,7 +60,28 @@ export async function POST(request: Request) {
   const firstName = typeof body.emri === "string" ? body.emri.trim() : "";
   const lastName = typeof body.mbiemri === "string" ? body.mbiemri.trim() : "";
   const email =
-    typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+    typeof body.email === "string"
+      ? body.email.trim().toLowerCase()
+      : "";
+  const rateLimitEmail = email.slice(0, 255);
+  const rateLimitResponse = await enforceRateLimit(request, (ip) => [
+    rateLimitRule("registration:ip:hour", ip, 10, 3600),
+    rateLimitRule("registration:ip:day", ip, 30, 86400),
+    ...(rateLimitEmail
+      ? [
+          rateLimitRule(
+            "registration:ip-email:hour",
+            `${ip}\0${rateLimitEmail}`,
+            5,
+            3600,
+          ),
+        ]
+      : []),
+  ]);
+  if (rateLimitResponse) {
+    return rateLimitResponse;
+  }
+
   const password =
     typeof body.fjalekalimi === "string" ? body.fjalekalimi : "";
   const fieldErrors: RegistrationErrors = {};

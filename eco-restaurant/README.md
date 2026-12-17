@@ -85,6 +85,35 @@ to Neon. The migration is not run automatically by the application.
 On iPhone, open the site in Safari, use **Add to Home Screen**, launch the
 installed app, and then tap **Aktivizo njoftimet** to request permission.
 
+## API rate limiting
+
+Before deploying the database-backed API rate limiter, apply
+[`database/migrations/20261216_api_rate_limits.sql`](./database/migrations/20261216_api_rate_limits.sql)
+to Neon. The migration is not run automatically by the application.
+
+Configure these server-only variables in the ignored local environment file and
+in **Vercel Project Settings → Environment Variables**. Generate distinct
+random values for each variable and environment; do not commit them:
+
+```text
+RATE_LIMIT_HMAC_SECRET=<at least 32 random bytes, encoded as text>
+CRON_SECRET=<at least 32 random bytes, encoded as text>
+```
+
+For example, generate a value with
+`node -e "console.log(require('node:crypto').randomBytes(32).toString('base64'))"`.
+The cleanup endpoint rejects short, repetitive, sequential, placeholder-like,
+or whitespace-containing `CRON_SECRET` values.
+The Vercel cron schedule in `vercel.json` calls
+`/api/cron/cleanup-rate-limits` daily; expired buckets are deleted in bounded
+batches. Requests fail closed with `503` until the migration and required
+environment variables are configured. The application trusts
+`x-forwarded-for` only when requests reach it through Vercel's controlled
+proxy, which must overwrite the header. Do not expose the application through
+a direct origin or an untrusted proxy that forwards caller-supplied values;
+configure the proxy to overwrite the header or change the trusted-IP handling
+before using IP-based limits in another deployment.
+
 ## Learn More
 
 To learn more about Next.js, take a look at the following resources:

@@ -11,6 +11,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useClientRegistration } from "@/lib/use-client-registration";
 import { useClientSession } from "@/lib/use-client-session";
+import { parseRetryAfterSeconds } from "@/lib/retry-after";
 import ClientNotifications from "@/app/client-notifications";
 import PushNotifications from "@/app/push-notifications";
 
@@ -205,6 +206,7 @@ function HomeContent() {
   const [isSubmittingOrder, setIsSubmittingOrder] = useState(false);
   const [requiresLogin, setRequiresLogin] = useState(false);
   const [orderError, setOrderError] = useState("");
+  const [orderRetryAfterSeconds, setOrderRetryAfterSeconds] = useState(0);
   const [orderResult, setOrderResult] = useState<OrderResult | null>(null);
   const [loginEmail, setLoginEmail] = useState("");
   const [loginPassword, setLoginPassword] = useState("");
@@ -225,6 +227,18 @@ function HomeContent() {
     );
     setModalView("success");
   });
+
+  useEffect(() => {
+    if (orderRetryAfterSeconds <= 0) {
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      setOrderRetryAfterSeconds((seconds) => Math.max(0, seconds - 1));
+    }, 1000);
+
+    return () => window.clearTimeout(timer);
+  }, [orderRetryAfterSeconds]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -492,7 +506,8 @@ function HomeContent() {
       clientSession.user.role !== "client" ||
       requiresLogin ||
       !isValidQuantity ||
-      isSubmittingOrder
+      isSubmittingOrder ||
+      orderRetryAfterSeconds > 0
     ) {
       return;
     }
@@ -529,6 +544,12 @@ function HomeContent() {
         result = await response.json();
       } catch {
         result = null;
+      }
+
+      if (response.status === 429 || response.status === 503) {
+        setOrderRetryAfterSeconds(
+          parseRetryAfterSeconds(response.headers.get("Retry-After")),
+        );
       }
 
       if (response.status === 401) {
@@ -921,6 +942,15 @@ function HomeContent() {
                     {orderError}
                   </p>
                 )}
+                {orderRetryAfterSeconds > 0 && (
+                  <p
+                    role="status"
+                    className="rounded-xl border border-[#c6a15b]/40 bg-[#11100e] px-4 py-3 text-sm text-[#f5efe4]"
+                  >
+                    Ju lutemi prisni {orderRetryAfterSeconds} sekonda para se të
+                    provoni përsëri.
+                  </p>
+                )}
                 {clientSession.isCheckingSession &&
                 !clientSession.user &&
                 !requiresLogin ? (
@@ -998,12 +1028,18 @@ function HomeContent() {
                         <button
                           type="button"
                           onClick={() => void handleConfirmOrder()}
-                          disabled={!isValidQuantity || isSubmittingOrder}
+                          disabled={
+                            !isValidQuantity ||
+                            isSubmittingOrder ||
+                            orderRetryAfterSeconds > 0
+                          }
                           className="w-full rounded-xl bg-[#c6a15b] px-5 py-3.5 text-sm font-semibold text-[#11100e] transition hover:bg-[#d8b976] disabled:cursor-not-allowed disabled:opacity-70"
                         >
                           {isSubmittingOrder
                             ? "Duke dërguar porosinë..."
-                            : "Konfirmo porosinë"}
+                            : orderRetryAfterSeconds > 0
+                              ? `Prisni ${orderRetryAfterSeconds} s`
+                              : "Konfirmo porosinë"}
                         </button>
                       </>
                     ) : (

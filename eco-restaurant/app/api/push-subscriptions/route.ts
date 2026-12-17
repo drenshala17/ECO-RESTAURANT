@@ -4,6 +4,7 @@ import {
   findAndRenewClientSession,
   getSessionToken,
 } from "@/lib/client-session";
+import { enforceRateLimit, rateLimitRule } from "@/lib/rate-limit";
 
 type Authorization =
   | { userId: string; response: null }
@@ -103,6 +104,15 @@ export async function POST(request: NextRequest) {
     return authorization.response;
   }
 
+  const rateLimitResponse = await enforceRateLimit(request, (ip) => [
+    rateLimitRule("push-subscriptions:client:minute", authorization.userId, 20, 60),
+    rateLimitRule("push-subscriptions:client:hour", authorization.userId, 100, 3600),
+    rateLimitRule("push-subscriptions:ip:minute", ip, 300, 60),
+  ]);
+  if (rateLimitResponse) {
+    return rateLimitResponse;
+  }
+
   let body: unknown;
   try {
     body = await request.json();
@@ -180,6 +190,15 @@ export async function DELETE(request: NextRequest) {
   const authorization = await authorizeClient(request);
   if (authorization.response) {
     return authorization.response;
+  }
+
+  const rateLimitResponse = await enforceRateLimit(request, (ip) => [
+    rateLimitRule("push-subscriptions:client:minute", authorization.userId, 20, 60),
+    rateLimitRule("push-subscriptions:client:hour", authorization.userId, 100, 3600),
+    rateLimitRule("push-subscriptions:ip:minute", ip, 300, 60),
+  ]);
+  if (rateLimitResponse) {
+    return rateLimitResponse;
   }
 
   let body: unknown;

@@ -13,6 +13,7 @@ import {
   setSessionCookie,
   type ClientSessionUser,
 } from "@/lib/client-session";
+import { enforceRateLimit, rateLimitRule } from "@/lib/rate-limit";
 
 type GoogleAccountUser = Omit<ClientSessionUser, "role"> & {
   role: string;
@@ -172,6 +173,14 @@ function redirectWithResult(
 }
 
 export async function GET(request: NextRequest) {
+  const rateLimitResponse = await enforceRateLimit(request, (ip) => [
+    rateLimitRule("google-oauth-callback:ip:minute", ip, 30, 60),
+    rateLimitRule("google-oauth-callback:ip:hour", ip, 300, 3600),
+  ]);
+  if (rateLimitResponse) {
+    return rateLimitResponse;
+  }
+
   const transaction = readGoogleOAuthTransaction(request);
   if (!transaction) {
     try {

@@ -1,5 +1,6 @@
-import { NextResponse } from "next/server";
+import { NextResponse, type NextRequest } from "next/server";
 import { executeQuery } from "@/lib/db";
+import { enforceRateLimit, rateLimitRule } from "@/lib/rate-limit";
 
 type MenuCategoryRow = {
   name: string;
@@ -19,7 +20,15 @@ type RestaurantSettingsRow = {
   delivery_enabled: boolean;
 };
 
-export async function GET() {
+export async function GET(request: NextRequest) {
+  const rateLimitResponse = await enforceRateLimit(request, (ip) => [
+    rateLimitRule("menu:ip:sustained", ip, 120, 60),
+    rateLimitRule("menu:ip:burst", ip, 30, 15),
+  ]);
+  if (rateLimitResponse) {
+    return rateLimitResponse;
+  }
+
   try {
     const [categoryRows, dishes, settingsRows] = await Promise.all([
       executeQuery<MenuCategoryRow>(
@@ -37,6 +46,7 @@ export async function GET() {
         FROM dishes
         INNER JOIN food_categories
           ON dishes.category_id = food_categories.id
+        WHERE dishes.is_active = TRUE
         ORDER BY food_categories.name, dishes.name`,
       ),
       executeQuery<RestaurantSettingsRow>(

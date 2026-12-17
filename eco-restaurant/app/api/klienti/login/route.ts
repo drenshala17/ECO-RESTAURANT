@@ -6,6 +6,7 @@ import {
   hasGoogleAccountLink,
   setSessionCookie,
 } from "@/lib/client-session";
+import { enforceRateLimit, rateLimitRule } from "@/lib/rate-limit";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -17,6 +18,14 @@ export async function POST(request: NextRequest) {
   try {
     body = await request.json();
   } catch {
+    const rateLimitResponse = await enforceRateLimit(request, (ip) => [
+      rateLimitRule("login:ip:10min", ip, 60, 600),
+      rateLimitRule("login:ip:hour", ip, 300, 3600),
+    ]);
+    if (rateLimitResponse) {
+      return rateLimitResponse;
+    }
+
     return NextResponse.json(
       { success: false, error: "Kërkesa duhet të përmbajë JSON të vlefshëm." },
       { status: 400, headers: { "Cache-Control": "no-store" } },
@@ -24,6 +33,14 @@ export async function POST(request: NextRequest) {
   }
 
   if (!isRecord(body)) {
+    const rateLimitResponse = await enforceRateLimit(request, (ip) => [
+      rateLimitRule("login:ip:10min", ip, 60, 600),
+      rateLimitRule("login:ip:hour", ip, 300, 3600),
+    ]);
+    if (rateLimitResponse) {
+      return rateLimitResponse;
+    }
+
     return NextResponse.json(
       { success: false, error: "Të dhënat e kyçjes janë të pavlefshme." },
       { status: 400, headers: { "Cache-Control": "no-store" } },
@@ -31,7 +48,29 @@ export async function POST(request: NextRequest) {
   }
 
   const email =
-    typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+    typeof body.email === "string"
+      ? body.email.trim().toLowerCase()
+      : "";
+  const rateLimitEmail = email.slice(0, 255);
+
+  const rateLimitResponse = await enforceRateLimit(request, (ip) => [
+    rateLimitRule("login:ip:10min", ip, 60, 600),
+    rateLimitRule("login:ip:hour", ip, 300, 3600),
+    ...(rateLimitEmail
+      ? [
+          rateLimitRule(
+            "login:ip-email:15min",
+            `${ip}\0${rateLimitEmail}`,
+            10,
+            900,
+          ),
+        ]
+      : []),
+  ]);
+  if (rateLimitResponse) {
+    return rateLimitResponse;
+  }
+
   const password =
     typeof body.fjalekalimi === "string" ? body.fjalekalimi : "";
 

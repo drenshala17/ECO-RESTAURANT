@@ -5,6 +5,7 @@ import {
   findAndRenewClientSession,
   getSessionToken,
 } from "@/lib/client-session";
+import { enforceRateLimit, rateLimitRule } from "@/lib/rate-limit";
 
 const MAX_ORDER_QUANTITY = 100;
 const UUID_PATTERN =
@@ -64,6 +65,15 @@ function jsonResponse(
     status,
     headers: { "Cache-Control": "no-store" },
   });
+}
+
+async function limitUnverifiedOrderRequest(
+  request: NextRequest,
+): Promise<NextResponse | null> {
+  return enforceRateLimit(request, (ip) => [
+    rateLimitRule("orders:ip:minute", ip, 120, 60),
+    rateLimitRule("orders:ip:10min", ip, 600, 600),
+  ]);
 }
 
 function parseClientOrderItems(itemsJson: string): ClientOrderItem[] {
@@ -223,6 +233,11 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   const sessionToken = getSessionToken(request);
   if (!sessionToken) {
+    const rateLimitResponse = await limitUnverifiedOrderRequest(request);
+    if (rateLimitResponse) {
+      return rateLimitResponse;
+    }
+
     return jsonResponse(
       { success: false, error: "Duhet të kyçeni për të bërë porosi." },
       401,
@@ -241,6 +256,11 @@ export async function POST(request: NextRequest) {
   }
 
   if (!client) {
+    const rateLimitResponse = await limitUnverifiedOrderRequest(request);
+    if (rateLimitResponse) {
+      return rateLimitResponse;
+    }
+
     return jsonResponse(
       { success: false, error: "Sesioni është i pavlefshëm ose ka skaduar." },
       401,
@@ -248,10 +268,25 @@ export async function POST(request: NextRequest) {
   }
 
   if (client.role !== "client") {
+    const rateLimitResponse = await limitUnverifiedOrderRequest(request);
+    if (rateLimitResponse) {
+      return rateLimitResponse;
+    }
+
     return jsonResponse(
       { success: false, error: "Vetëm klientët mund të bëjnë porosi." },
       403,
     );
+  }
+
+  const rateLimitResponse = await enforceRateLimit(request, (ip) => [
+    rateLimitRule("orders:client:minute", client.id, 5, 60),
+    rateLimitRule("orders:client:10min", client.id, 20, 600),
+    rateLimitRule("orders:ip:minute", ip, 120, 60),
+    rateLimitRule("orders:ip:10min", ip, 600, 600),
+  ]);
+  if (rateLimitResponse) {
+    return rateLimitResponse;
   }
 
   const idempotencyKey = request.headers.get("Idempotency-Key")?.trim();
@@ -358,6 +393,7 @@ export async function POST(request: NextRequest) {
       `SELECT id::text AS id, name, price::text AS price
        FROM dishes
        WHERE id = $1::uuid
+         AND is_active = TRUE
        LIMIT 1`,
       [dishId],
     );
@@ -392,6 +428,7 @@ export async function POST(request: NextRequest) {
            SELECT id, name, price
            FROM dishes
            WHERE id = $1::uuid
+             AND is_active = TRUE
              AND price IS NOT NULL
              AND price >= 0
            FOR SHARE

@@ -1,11 +1,20 @@
 import { executeQuery } from "@/lib/db";
-import { NextResponse } from "next/server";
+import { NextResponse, type NextRequest } from "next/server";
+import { enforceRateLimit, rateLimitRule } from "@/lib/rate-limit";
 
 type ServerTimeRow = {
   server_time: unknown;
 };
 
-export async function GET() {
+export async function GET(request: NextRequest) {
+  const rateLimitResponse = await enforceRateLimit(request, (ip) => [
+    rateLimitRule("db-test:ip:minute", ip, 10, 60),
+    rateLimitRule("db-test:ip:hour", ip, 60, 3600),
+  ]);
+  if (rateLimitResponse) {
+    return rateLimitResponse;
+  }
+
   try {
     const rows = await executeQuery<ServerTimeRow>(
       "SELECT NOW() AS server_time",

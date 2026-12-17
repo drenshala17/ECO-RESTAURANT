@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { getStaffSession } from "@/lib/client-session";
 import { executeQuery } from "@/lib/db";
+import { enforceRateLimit, rateLimitRule } from "@/lib/rate-limit";
 
 type DeliverySettingRow = {
   delivery_enabled: boolean;
@@ -79,6 +80,15 @@ export async function PATCH(request: NextRequest) {
   const authorization = await authorizeOwner(request);
   if (authorization.response) {
     return authorization.response;
+  }
+
+  const rateLimitResponse = await enforceRateLimit(request, (ip) => [
+    rateLimitRule("owner-delivery:owner:minute", authorization.owner.id, 10, 60),
+    rateLimitRule("owner-delivery:owner:hour", authorization.owner.id, 30, 3600),
+    rateLimitRule("owner-delivery:ip:minute", ip, 300, 60),
+  ]);
+  if (rateLimitResponse) {
+    return rateLimitResponse;
   }
 
   let body: unknown;
