@@ -23,6 +23,16 @@ const secondDish: CartDish = {
 };
 
 describe("cartReducer fulfillment state", () => {
+  it("increments an existing dish instead of creating a duplicate cart row", () => {
+    let state = cartReducer(initialCartState, {
+      type: "add",
+      dish: firstDish,
+    });
+    state = cartReducer(state, { type: "add", dish: firstDish });
+
+    expect(state.items).toEqual([{ dish: firstDish, quantity: 2 }]);
+  });
+
   it("preserves Delivery when adding and removing multiple items", () => {
     let state = cartReducer(initialCartState, {
       type: "set-fulfillment",

@@ -1,0 +1,9 @@
+BEGIN;
+
+ALTER TABLE users
+  ADD COLUMN IF NOT EXISTS delivery_address VARCHAR(500);
+
+ALTER TABLE orders
+  ADD COLUMN IF NOT EXISTS delivery_address VARCHAR(500);
+
+COMMIT;

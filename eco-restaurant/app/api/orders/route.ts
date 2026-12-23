@@ -410,7 +410,8 @@ export async function POST(request: NextRequest) {
         (key) =>
           key !== "dishId" &&
           key !== "quantity" &&
-          key !== "fulfillmentType",
+          key !== "fulfillmentType" &&
+          key !== "deliveryAddress",
       ) ||
       !isRequestedOrderItem(legacyItem)
     ) {
@@ -428,7 +429,10 @@ export async function POST(request: NextRequest) {
     if (
       !Object.hasOwn(body, "items") ||
       Object.keys(body).some(
-        (key) => key !== "items" && key !== "fulfillmentType",
+        (key) =>
+          key !== "items" &&
+          key !== "fulfillmentType" &&
+          key !== "deliveryAddress",
       ) ||
       !Array.isArray(body.items) ||
       body.items.length === 0 ||
@@ -460,6 +464,31 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  let deliveryAddress: string | null = null;
+  if (fulfillmentType === "delivery") {
+    if (typeof body.deliveryAddress !== "string") {
+      return jsonResponse(
+        { success: false, error: "Shkruani adresën e dorëzimit." },
+        400,
+      );
+    }
+
+    deliveryAddress = body.deliveryAddress.trim();
+    if (
+      !deliveryAddress ||
+      Array.from(deliveryAddress).length > 500 ||
+      deliveryAddress.includes("\0")
+    ) {
+      return jsonResponse(
+        {
+          success: false,
+          error: "Adresa duhet të ketë 1-500 karaktere të vlefshme.",
+        },
+        400,
+      );
+    }
+  }
+
   const normalizedItems = requestedItems
     .map((item) => ({
       dishId: item.dishId.toLowerCase(),
@@ -481,11 +510,13 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  const addressHashField = deliveryAddress ? { deliveryAddress } : {};
   const requestHash = createHash("sha256")
     .update(
       JSON.stringify({
         items: normalizedItems,
         fulfillmentType,
+        ...addressHashField,
       }),
     )
     .digest("hex");
@@ -500,6 +531,7 @@ export async function POST(request: NextRequest) {
               dishId: singleItem.dishId,
               quantity: singleItem.quantity,
               fulfillmentType,
+              ...addressHashField,
             }),
           )
           .digest("hex"),
@@ -618,6 +650,7 @@ export async function POST(request: NextRequest) {
              id,
              client_id,
              fulfillment_type,
+             delivery_address,
              total_amount,
              idempotency_key,
              idempotency_request_hash
@@ -626,6 +659,7 @@ export async function POST(request: NextRequest) {
              $2::uuid,
              $3::uuid,
              $4::text,
+             $7::varchar,
              order_totals.total,
              $5::uuid,
              $6::text
@@ -645,6 +679,15 @@ export async function POST(request: NextRequest) {
              status::text AS status,
              total_amount,
              created_at
+         ),
+         updated_client_profile AS (
+             UPDATE users
+             SET delivery_address = $7::varchar,
+                 updated_at = clock_timestamp()
+             WHERE id = $3::uuid
+               AND $4::text = 'delivery'
+               AND EXISTS (SELECT 1 FROM created_order)
+             RETURNING id
          ),
          created_items AS (
            INSERT INTO order_items (
@@ -698,6 +741,7 @@ export async function POST(request: NextRequest) {
           fulfillmentType,
           idempotencyKey,
           requestHash,
+          deliveryAddress,
         ],
       ),
     ]);

@@ -23,6 +23,7 @@ type KitchenOrder = {
   orderNumber: string;
   clientName: string;
   fulfillmentType: FulfillmentType;
+  deliveryAddress?: string | null;
   items: OrderItem[];
   totalAmount: string;
   createdAt: string;
@@ -126,6 +127,9 @@ function isKitchenOrder(value: unknown): value is KitchenOrder {
     typeof value.clientName === "string" &&
     (value.fulfillmentType === "standard" ||
       value.fulfillmentType === "delivery") &&
+    (value.deliveryAddress === undefined ||
+      value.deliveryAddress === null ||
+      typeof value.deliveryAddress === "string") &&
     Array.isArray(value.items) &&
     value.items.every(isOrderItem) &&
     typeof value.totalAmount === "string" &&
@@ -449,6 +453,20 @@ export default function ChefOrdersPanel() {
                             </dd>
                           </div>
                         </dl>
+
+                        {order.fulfillmentType === "delivery" &&
+                          order.deliveryAddress && (
+                            <dl className="mt-4 rounded-lg border border-[#4b4439] bg-[#1a1815] p-3 text-sm">
+                              <div>
+                                <dt className="text-xs text-[#a9a39a]">
+                                  Adresa e dërgesës
+                                </dt>
+                                <dd className="mt-1 whitespace-pre-wrap break-words text-[#f5efe4]">
+                                  {order.deliveryAddress}
+                                </dd>
+                              </div>
+                            </dl>
+                          )}
 
                         <div className="mt-4 border-t border-[#3b3731] pt-3">
                           <p className="mb-2 text-xs text-[#a9a39a]">Pjatat</p>

@@ -34,6 +34,7 @@ type OrderRow = {
   order_number: string;
   client_name: string;
   fulfillment_type: FulfillmentType;
+  delivery_address: string | null;
   status: OrderStatus;
   total_amount: string;
   created_at: string;
@@ -195,6 +196,7 @@ export async function GET(request: NextRequest) {
            orders.order_number,
            CONCAT_WS(' ', users.first_name, users.last_name) AS client_name,
            orders.fulfillment_type,
+           orders.delivery_address,
            orders.status,
            orders.total_amount,
            orders.created_at,
@@ -233,6 +235,7 @@ export async function GET(request: NextRequest) {
            ranked_orders.order_number,
            ranked_orders.client_name,
            ranked_orders.fulfillment_type,
+           ranked_orders.delivery_address,
            ranked_orders.status,
            ranked_orders.total_amount,
            ranked_orders.created_at,
@@ -249,6 +252,7 @@ export async function GET(request: NextRequest) {
          active_orders.order_number::text AS order_number,
          active_orders.client_name,
          active_orders.fulfillment_type::text AS fulfillment_type,
+         active_orders.delivery_address,
          active_orders.status::text AS status,
          active_orders.total_amount::text AS total_amount,
          active_orders.created_at::text AS created_at,
@@ -287,6 +291,7 @@ export async function GET(request: NextRequest) {
           orderNumber: order.order_number,
           clientName: order.client_name,
           fulfillmentType: order.fulfillment_type,
+          deliveryAddress: order.delivery_address,
           items: parseOrderItems(order.items_json),
           totalAmount: order.total_amount,
           createdAt: order.created_at,

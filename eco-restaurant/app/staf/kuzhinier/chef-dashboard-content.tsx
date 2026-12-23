@@ -7,7 +7,7 @@ import {
 } from "@/lib/client-session";
 import StaffLogoutButton from "./logout-button";
 import ChefOrdersPanel from "./orders-panel";
-import ChefInventoryPanel from "./inventory-panel";
+import InventoryPanel from "../inventory-panel";
 
 export default async function ChefDashboardContent() {
   await connection();
@@ -70,7 +70,7 @@ export default async function ChefDashboardContent() {
             </h2>
           </div>
 
-          <ChefInventoryPanel />
+          <InventoryPanel />
         </section>
       </div>
     </main>

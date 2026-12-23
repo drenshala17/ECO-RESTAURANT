@@ -80,6 +80,7 @@ describe("staff order rate limiting", () => {
         order_number: "1001",
         client_name: "Test Client",
         fulfillment_type: "standard",
+        delivery_address: null,
         status: "pending",
         total_amount: "12.50",
         created_at: "2026-12-17T00:00:00.000Z",
@@ -119,6 +120,7 @@ describe("staff order rate limiting", () => {
         order_number: "1002",
         client_name: "Test Client",
         fulfillment_type: "delivery",
+        delivery_address: "15 Rruga e Testit",
         status: "cancelled",
         total_amount: "18.00",
         created_at: "2026-12-17T00:00:00.000Z",
@@ -142,7 +144,32 @@ describe("staff order rate limiting", () => {
       id: ORDER_ID,
       status: "cancelled",
       fulfillmentType: "delivery",
+      deliveryAddress: "15 Rruga e Testit",
     });
+    expect(vi.mocked(executeQuery).mock.calls[0]?.[0]).toContain(
+      "orders.delivery_address",
+    );
+    expect(vi.mocked(executeQuery).mock.calls[0]?.[0]).not.toContain(
+      "users.delivery_address",
+    );
+  });
+
+  it("does not expose orders through the chef endpoint to owners", async () => {
+    vi.mocked(findAndRenewStaffSession).mockResolvedValueOnce({
+      id: STAFF_ID,
+      first_name: "Test",
+      last_name: "Owner",
+      email: "owner@example.invalid",
+      role: "owner",
+      display_name: "Test Owner",
+    });
+
+    const response = await GET(
+      new NextRequest("https://restaurant.example/api/staf/orders"),
+    );
+
+    expect(response.status).toBe(403);
+    expect(executeQuery).not.toHaveBeenCalled();
   });
 
   it("stops a PATCH at 429 before any order database write", async () => {

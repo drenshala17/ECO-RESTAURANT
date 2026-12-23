@@ -14,6 +14,7 @@ export type ClientSessionUser = {
   last_name: string;
   email: string;
   role: "client" | "owner";
+  delivery_address?: string | null;
 };
 
 export type StaffRole = "chef" | "owner";
@@ -53,6 +54,7 @@ export function getStaffSessionToken(request: NextRequest): string | null {
 export async function findLoginUser(email: string): Promise<LoginUserRow | null> {
   const rows = await executeQuery<LoginUserRow>(
     `SELECT id, first_name, last_name, email, password_hash,
+            delivery_address,
             role::text AS role, is_active
      FROM users
      WHERE LOWER(email) = $1
@@ -100,7 +102,8 @@ export async function findAndRenewClientSession(
          AND u.role IN ('client', 'owner')
        RETURNING s.user_id
      )
-     SELECT u.id, u.first_name, u.last_name, u.email, u.role::text AS role
+     SELECT u.id, u.first_name, u.last_name, u.email,
+            u.role::text AS role, u.delivery_address
      FROM active_session AS active
      JOIN users AS u ON u.id = active.user_id`,
     [hashSessionToken(token)],

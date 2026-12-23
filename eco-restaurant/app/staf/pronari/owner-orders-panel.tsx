@@ -10,6 +10,8 @@ type OrderStatus =
   | "completed"
   | "cancelled";
 
+type FulfillmentType = "standard" | "delivery";
+
 type OrderItem = {
   name: string;
   quantity: number;
@@ -20,6 +22,8 @@ type OwnerOrder = {
   id: string;
   orderNumber: string;
   clientName: string | null;
+  fulfillmentType: FulfillmentType;
+  deliveryAddress?: string | null;
   status: OrderStatus;
   totalAmount: string;
   createdAt: string;
@@ -82,6 +86,11 @@ function isOwnerOrder(value: unknown): value is OwnerOrder {
     typeof value.id === "string" &&
     typeof value.orderNumber === "string" &&
     (value.clientName === null || typeof value.clientName === "string") &&
+    (value.fulfillmentType === "standard" ||
+      value.fulfillmentType === "delivery") &&
+    (value.deliveryAddress === undefined ||
+      value.deliveryAddress === null ||
+      typeof value.deliveryAddress === "string") &&
     isOrderStatus(value.status) &&
     typeof value.totalAmount === "string" &&
     Number.isFinite(Number(value.totalAmount)) &&
@@ -302,6 +311,17 @@ export default function OwnerOrdersPanel({
                   {formatCurrency(order.totalAmount)}
                 </dd>
               </div>
+              {order.fulfillmentType === "delivery" &&
+                order.deliveryAddress && (
+                  <div className="sm:col-span-2">
+                    <dt className="text-xs text-[#a9a39a]">
+                      Adresa e dërgesës
+                    </dt>
+                    <dd className="mt-1 whitespace-pre-wrap break-words text-[#f5efe4]">
+                      {order.deliveryAddress}
+                    </dd>
+                  </div>
+                )}
             </dl>
           ) : (
             <>
@@ -335,6 +355,20 @@ export default function OwnerOrdersPanel({
                   </dd>
                 </div>
               </dl>
+
+              {order.fulfillmentType === "delivery" &&
+                order.deliveryAddress && (
+                  <dl className="mt-4 rounded-lg border border-[#4b4439] bg-[#11100e] p-3 text-sm">
+                    <div>
+                      <dt className="text-xs text-[#a9a39a]">
+                        Adresa e dërgesës
+                      </dt>
+                      <dd className="mt-1 whitespace-pre-wrap break-words text-[#f5efe4]">
+                        {order.deliveryAddress}
+                      </dd>
+                    </div>
+                  </dl>
+                )}
 
               <div className="mt-4 border-t border-[#3b3731] pt-3">
                 <p className="mb-2 text-xs text-[#a9a39a]">Produktet</p>

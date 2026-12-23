@@ -75,6 +75,7 @@ type StoredOrder = {
   orderNumber: string;
   status: "pending";
   totalAmount: string;
+  deliveryAddress: string | null;
 };
 
 type StoredOrderItem = {
@@ -111,9 +112,14 @@ type TestDish = {
   price: string;
 };
 
-const store: { orders: StoredOrder[]; items: StoredOrderItem[] } = {
+const store: {
+  orders: StoredOrder[];
+  items: StoredOrderItem[];
+  profileDeliveryAddress: string | null;
+} = {
   orders: [],
   items: [],
+  profileDeliveryAddress: null,
 };
 
 let nextOrderNumber = 1000;
@@ -137,6 +143,8 @@ const mockDatabase = {
     if (
       !statement ||
       !statement.text.includes("INSERT INTO orders") ||
+      !statement.text.includes("delivery_address") ||
+      !statement.text.includes("UPDATE users") ||
       !statement.text.includes("INSERT INTO order_items") ||
       !statement.text.includes("FROM jsonb_array_elements($1::jsonb)") ||
       !statement.text.includes("selected_dishes") ||
@@ -157,6 +165,7 @@ const mockDatabase = {
       fulfillmentType,
       idempotencyKey,
       requestHash,
+      deliveryAddress,
     ] = statement.params;
     const requestedItems: unknown = JSON.parse(String(serializedItems));
 
@@ -175,7 +184,8 @@ const mockDatabase = {
       typeof clientId !== "string" ||
       typeof fulfillmentType !== "string" ||
       typeof idempotencyKey !== "string" ||
-      typeof requestHash !== "string"
+      typeof requestHash !== "string" ||
+      (deliveryAddress !== null && typeof deliveryAddress !== "string")
     ) {
       throw new Error("Unexpected transaction parameters in idempotency test.");
     }
@@ -219,9 +229,14 @@ const mockDatabase = {
           0,
         )
         .toFixed(2),
+      deliveryAddress:
+        fulfillmentType === "delivery" ? String(deliveryAddress) : null,
     };
 
     store.orders.push(order);
+    if (fulfillmentType === "delivery") {
+      store.profileDeliveryAddress = String(deliveryAddress);
+    }
     store.items.push(
       ...requestedItems.map((item, index) => {
         const dish = transactionDishes[index];
@@ -260,15 +275,21 @@ function getStringParam(value: unknown): string {
 function createRequest(
   items: unknown,
   fulfillmentType: "standard" | "delivery" = "standard",
+  deliveryAddress?: string,
+  idempotencyKey = IDEMPOTENCY_KEY,
 ): NextRequest {
   return new NextRequest("http://localhost/api/orders", {
     method: "POST",
     headers: {
       cookie: `eco_restaurant_session=${SESSION_TOKEN}`,
       "content-type": "application/json",
-      "Idempotency-Key": IDEMPOTENCY_KEY,
+      "Idempotency-Key": idempotencyKey,
     },
-    body: JSON.stringify({ items, fulfillmentType }),
+    body: JSON.stringify({
+      items,
+      fulfillmentType,
+      ...(deliveryAddress === undefined ? {} : { deliveryAddress }),
+    }),
   });
 }
 
@@ -289,6 +310,7 @@ function enableParallelInitialLookups(): void {
 beforeEach(() => {
   store.orders.length = 0;
   store.items.length = 0;
+  store.profileDeliveryAddress = null;
   nextOrderNumber = 1000;
   parallelLookupBarrier = null;
   dishIsActive = true;
@@ -414,6 +436,7 @@ describe("POST /api/orders cart and idempotency", () => {
       orderNumber: "900",
       status: "pending",
       totalAmount: "25.00",
+      deliveryAddress: null,
     });
     store.items.push({
       orderId: "ffffffff-ffff-4fff-8fff-ffffffffffff",
@@ -454,6 +477,7 @@ describe("POST /api/orders cart and idempotency", () => {
       orderNumber: "900",
       status: "pending",
       totalAmount: "25.00",
+      deliveryAddress: null,
     });
 
     const response = await POST(
@@ -506,6 +530,81 @@ describe("POST /api/orders cart and idempotency", () => {
     expect(store.items).toHaveLength(1);
     expect(store.items[0]?.unitPrice).toBe(DISH.price);
     expect(store.items[0]?.quantity).toBe(2);
+    expect(store.orders[0]?.deliveryAddress).toBeNull();
+    expect(store.profileDeliveryAddress).toBeNull();
+  });
+
+  it("requires a valid address for delivery orders", async () => {
+    const missingAddress = await POST(
+      createRequest([{ dishId: DISH_ID, quantity: 1 }], "delivery"),
+    );
+    const blankAddress = await POST(
+      createRequest([{ dishId: DISH_ID, quantity: 1 }], "delivery", "   "),
+    );
+    const longAddress = await POST(
+      createRequest([{ dishId: DISH_ID, quantity: 1 }], "delivery", "a".repeat(501)),
+    );
+
+    expect(missingAddress.status).toBe(400);
+    expect(blankAddress.status).toBe(400);
+    expect(longAddress.status).toBe(400);
+    expect(mockDatabase.transaction).not.toHaveBeenCalled();
+    expect(store.orders).toHaveLength(0);
+  });
+
+  it("saves a delivery address on the profile and as an order snapshot", async () => {
+    const response = await POST(
+      createRequest(
+        [{ dishId: DISH_ID, quantity: 1 }],
+        "delivery",
+        "  15 Rruga e Testit  ",
+      ),
+    );
+
+    expect(response.status).toBe(201);
+    expect(store.profileDeliveryAddress).toBe("15 Rruga e Testit");
+    expect(store.orders[0]?.deliveryAddress).toBe("15 Rruga e Testit");
+    expect(mockDatabase.transaction.mock.calls[0]?.[0][0]?.params[6]).toBe(
+      "15 Rruga e Testit",
+    );
+  });
+
+  it("allows Pickup without an address and leaves the saved profile address intact", async () => {
+    store.profileDeliveryAddress = "15 Rruga e Testit";
+
+    const response = await POST(
+      createRequest([{ dishId: DISH_ID, quantity: 1 }]),
+    );
+
+    expect(response.status).toBe(201);
+    expect(store.profileDeliveryAddress).toBe("15 Rruga e Testit");
+    expect(store.orders[0]?.deliveryAddress).toBeNull();
+  });
+
+  it("keeps earlier order address snapshots when the profile address changes", async () => {
+    const firstResponse = await POST(
+      createRequest(
+        [{ dishId: DISH_ID, quantity: 1 }],
+        "delivery",
+        "15 Rruga e Vjetër",
+      ),
+    );
+    const secondResponse = await POST(
+      createRequest(
+        [{ dishId: DISH_ID, quantity: 1 }],
+        "delivery",
+        "22 Rruga e Re",
+        "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+      ),
+    );
+
+    expect(firstResponse.status).toBe(201);
+    expect(secondResponse.status).toBe(201);
+    expect(store.profileDeliveryAddress).toBe("22 Rruga e Re");
+    expect(store.orders.map((order) => order.deliveryAddress)).toEqual([
+      "15 Rruga e Vjetër",
+      "22 Rruga e Re",
+    ]);
   });
 
   it("creates multiple distinct order items in one order and totals them", async () => {

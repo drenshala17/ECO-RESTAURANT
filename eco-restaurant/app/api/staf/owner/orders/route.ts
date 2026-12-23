@@ -10,6 +10,8 @@ type OrderStatus =
   | "completed"
   | "cancelled";
 
+type FulfillmentType = "standard" | "delivery";
+
 type OrderItem = {
   name: string;
   quantity: number;
@@ -20,6 +22,8 @@ type OwnerOrderRow = {
   id: string;
   order_number: string;
   client_name: string | null;
+  fulfillment_type: FulfillmentType;
+  delivery_address: string | null;
   status: OrderStatus;
   total_amount: string;
   created_at: string;
@@ -110,6 +114,8 @@ export async function GET(request: NextRequest) {
            ),
            NULLIF(users.email, '')
          ) AS client_name,
+         orders.fulfillment_type::text AS fulfillment_type,
+         orders.delivery_address,
          orders.status::text AS status,
          orders.total_amount::text AS total_amount,
          orders.created_at::text AS created_at,
@@ -137,6 +143,8 @@ export async function GET(request: NextRequest) {
          orders.id,
          orders.order_number,
          orders.client_id,
+         orders.fulfillment_type,
+         orders.delivery_address,
          orders.status,
          orders.total_amount,
          orders.created_at,
@@ -155,6 +163,8 @@ export async function GET(request: NextRequest) {
           id: order.id,
           orderNumber: order.order_number,
           clientName: order.client_name,
+          fulfillmentType: order.fulfillment_type,
+          deliveryAddress: order.delivery_address,
           status: order.status,
           totalAmount: order.total_amount,
           createdAt: order.created_at,

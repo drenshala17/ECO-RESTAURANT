@@ -161,7 +161,62 @@ describe("/api/staf/inventory", () => {
     );
   });
 
-  it("denies inventory reads to non-chef staff", async () => {
+  it("keeps whole-piece quantities valid when sent with stored decimal precision", async () => {
+    vi.mocked(executeQuery).mockResolvedValueOnce([
+      {
+        id: INGREDIENT_ID,
+        name: "Eggs",
+        quantity: "497.000000",
+        unit: "piece",
+      },
+    ]);
+
+    const response = await PATCH(
+      new NextRequest("https://restaurant.example/api/staf/inventory", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          ingredientId: INGREDIENT_ID,
+          quantity: "497.000000",
+        }),
+      }),
+    );
+
+    expect(response.status).toBe(200);
+    expect(executeQuery).toHaveBeenCalledWith(
+      expect.stringContaining("TRUNC"),
+      [INGREDIENT_ID, "497.000000"],
+    );
+  });
+
+  it("rejects fractional piece quantities without writing them", async () => {
+    vi.mocked(executeQuery)
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ unit: "piece" }]);
+
+    const response = await PATCH(
+      new NextRequest("https://restaurant.example/api/staf/inventory", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          ingredientId: INGREDIENT_ID,
+          quantity: "497.5",
+        }),
+      }),
+    );
+    const body = await response.json();
+
+    expect(response.status).toBe(400);
+    expect(body.error).toContain("numër i plotë");
+    expect(executeQuery).toHaveBeenCalledTimes(2);
+    expect(executeQuery).toHaveBeenNthCalledWith(
+      1,
+      expect.stringContaining("TRUNC"),
+      [INGREDIENT_ID, "497.5"],
+    );
+  });
+
+  it("allows owners to read the shared inventory", async () => {
     vi.mocked(findAndRenewStaffSession).mockResolvedValueOnce({
       id: STAFF_ID,
       first_name: "Test",
@@ -174,8 +229,76 @@ describe("/api/staf/inventory", () => {
     const response = await GET(
       new NextRequest("https://restaurant.example/api/staf/inventory"),
     );
+    const body = await response.json();
 
-    expect(response.status).toBe(403);
+    expect(response.status).toBe(200);
+    expect(body).toEqual({ success: true, ingredients: [] });
+    expect(executeQuery).toHaveBeenCalledOnce();
+  });
+
+  it("allows owners to update the same inventory records", async () => {
+    vi.mocked(findAndRenewStaffSession).mockResolvedValueOnce({
+      id: STAFF_ID,
+      first_name: "Test",
+      last_name: "Owner",
+      email: "owner@example.invalid",
+      role: "owner",
+      display_name: "Test Owner",
+    });
+    vi.mocked(executeQuery).mockResolvedValueOnce([
+      {
+        id: INGREDIENT_ID,
+        name: "Flour",
+        quantity: "2.750",
+        unit: "kg",
+      },
+    ]);
+
+    const response = await PATCH(
+      new NextRequest("https://restaurant.example/api/staf/inventory", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          ingredientId: INGREDIENT_ID,
+          quantity: "2.750",
+        }),
+      }),
+    );
+
+    expect(response.status).toBe(200);
+    expect(executeQuery).toHaveBeenCalledWith(
+      expect.stringContaining("UPDATE ingredients"),
+      [INGREDIENT_ID, "2.750"],
+    );
+  });
+
+  it("denies inventory reads without an authenticated staff session", async () => {
+    vi.mocked(getStaffSessionToken).mockReturnValueOnce(null);
+
+    const response = await GET(
+      new NextRequest("https://restaurant.example/api/staf/inventory"),
+    );
+
+    expect(response.status).toBe(401);
     expect(executeQuery).not.toHaveBeenCalled();
+  });
+
+  it("denies inventory updates without an authenticated staff session", async () => {
+    vi.mocked(getStaffSessionToken).mockReturnValueOnce(null);
+
+    const response = await PATCH(
+      new NextRequest("https://restaurant.example/api/staf/inventory", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          ingredientId: INGREDIENT_ID,
+          quantity: "1",
+        }),
+      }),
+    );
+
+    expect(response.status).toBe(401);
+    expect(executeQuery).not.toHaveBeenCalled();
+    expect(enforceRateLimit).not.toHaveBeenCalled();
   });
 });

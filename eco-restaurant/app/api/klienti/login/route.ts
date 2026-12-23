@@ -115,6 +115,7 @@ export async function POST(request: NextRequest) {
           last_name: user.last_name,
           email: user.email,
           role: user.role,
+          delivery_address: user.delivery_address ?? null,
         },
       },
       { status: 200, headers: { "Cache-Control": "no-store" } },

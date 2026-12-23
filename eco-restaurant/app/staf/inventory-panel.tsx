@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { formatInventoryQuantity } from "@/lib/inventory-quantity-format";
 
 type InventoryUnit = "kg" | "g" | "L" | "ml" | "piece";
 
@@ -28,6 +29,13 @@ const unitLabels: Record<InventoryUnit, string> = {
 
 const QUANTITY_PATTERN = /^(?:0|[1-9]\d{0,10})(?:\.\d{1,6})?$/;
 
+function isValidQuantity(quantity: string, unit: InventoryUnit): boolean {
+  return (
+    QUANTITY_PATTERN.test(quantity) &&
+    (unit !== "piece" || Number.isInteger(Number(quantity)))
+  );
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -49,6 +57,14 @@ function isInventoryUnit(value: unknown): value is InventoryUnit {
     value === "ml" ||
     value === "piece"
   );
+}
+
+function formatDisplayedQuantity(quantity: string, unit: InventoryUnit): string {
+  if (unit === "ml") {
+    return quantity;
+  }
+
+  return formatInventoryQuantity(quantity, unit);
 }
 
 function isIngredient(value: unknown): value is Ingredient {
@@ -86,7 +102,7 @@ function parseUpdatedIngredient(
   };
 }
 
-export default function ChefInventoryPanel() {
+export default function InventoryPanel() {
   const [ingredients, setIngredients] = useState<Ingredient[]>([]);
   const [quantities, setQuantities] = useState<Record<string, string>>({});
   const [isLoading, setIsLoading] = useState(true);
@@ -120,18 +136,11 @@ export default function ChefInventoryPanel() {
       }
 
       setIngredients(payload.ingredients);
-      setQuantities(
-        Object.fromEntries(
-          payload.ingredients.map((ingredient) => [
-            ingredient.id,
-            ingredient.quantity,
-          ]),
-        ),
-      );
+      setQuantities({});
       setLoadingError("");
     } catch (error) {
       if (!signal?.aborted) {
-        console.error("Gabim gjatë marrjes së inventarit të kuzhinës:", error);
+        console.error("Gabim gjatë marrjes së inventarit:", error);
         setLoadingError(
           error instanceof Error
             ? error.message
@@ -157,10 +166,43 @@ export default function ChefInventoryPanel() {
     };
   }, [loadInventory]);
 
+  useEffect(() => {
+    if (isLoading) {
+      return;
+    }
+
+    const controller = new AbortController();
+    const intervalId = window.setInterval(() => {
+      const hasUnsavedChanges = ingredients.some(
+        (ingredient) =>
+          quantities[ingredient.id] !== undefined &&
+          quantities[ingredient.id] !== ingredient.quantity,
+      );
+      if (!hasUnsavedChanges && savingIngredientId === null) {
+        void loadInventory(controller.signal);
+      }
+    }, 30000);
+
+    return () => {
+      window.clearInterval(intervalId);
+      controller.abort();
+    };
+  }, [
+    ingredients,
+    isLoading,
+    loadInventory,
+    quantities,
+    savingIngredientId,
+  ]);
+
   async function saveQuantity(ingredient: Ingredient) {
     const quantity = quantities[ingredient.id] ?? ingredient.quantity;
-    if (!QUANTITY_PATTERN.test(quantity)) {
-      setActionError("Sasia duhet të jetë jo-negative dhe të ketë deri në 6 shifra dhjetore.");
+    if (!isValidQuantity(quantity, ingredient.unit)) {
+      setActionError(
+        ingredient.unit === "piece"
+          ? "Sasia duhet të jetë numër i plotë jo-negativ."
+          : "Sasia duhet të jetë jo-negative dhe të ketë deri në 6 shifra dhjetore.",
+      );
       setActionMessage("");
       return;
     }
@@ -203,10 +245,11 @@ export default function ChefInventoryPanel() {
           item.id === ingredient.id ? updatedIngredient : item,
         ),
       );
-      setQuantities((current) => ({
-        ...current,
-        [ingredient.id]: updatedIngredient.quantity,
-      }));
+      setQuantities((current) => {
+        const next = { ...current };
+        delete next[ingredient.id];
+        return next;
+      });
       setActionMessage(`Stoku për ${ingredient.name} u përditësua.`);
     } catch (error) {
       console.error("Gabim gjatë përditësimit të stokut:", error);
@@ -272,25 +315,36 @@ export default function ChefInventoryPanel() {
                 </span>
               </div>
 
+              <p className="mt-4 text-sm text-[#d8d0c3]">
+                Sasia në inventar:{" "}
+                <span className="font-medium text-[#f5efe4]">
+                  {formatDisplayedQuantity(ingredient.quantity, ingredient.unit)}{" "}
+                  {unitLabels[ingredient.unit]}
+                </span>
+              </p>
               <label
                 htmlFor={`ingredient-quantity-${ingredient.id}`}
-                className="mt-4 block text-xs font-medium uppercase tracking-[0.14em] text-[#a9a39a]"
+                className="mt-3 block text-xs font-medium uppercase tracking-[0.14em] text-[#a9a39a]"
               >
-                Sasia aktuale ({unitLabels[ingredient.unit]})
+                Sasia e re ({unitLabels[ingredient.unit]})
               </label>
               <div className="mt-2 flex gap-2">
                 <input
                   id={`ingredient-quantity-${ingredient.id}`}
                   type="number"
                   min="0"
-                  step="0.000001"
-                  value={quantities[ingredient.id] ?? ingredient.quantity}
-                  onChange={(event) =>
+                  step={ingredient.unit === "piece" ? "1" : "0.000001"}
+                  value={
+                    quantities[ingredient.id] ??
+                    formatDisplayedQuantity(ingredient.quantity, ingredient.unit)
+                  }
+                  onChange={(event) => {
+                    const value = event.currentTarget.value;
                     setQuantities((current) => ({
                       ...current,
-                      [ingredient.id]: event.currentTarget.value,
-                    }))
-                  }
+                      [ingredient.id]: value,
+                    }));
+                  }}
                   className="min-w-0 flex-1 rounded-lg border border-[#5d5549] bg-[#11100e] px-3 py-2 text-sm text-[#f5efe4] outline-none focus:border-[#c6a15b]"
                 />
                 <button
@@ -309,7 +363,11 @@ export default function ChefInventoryPanel() {
                   <ul className="mt-2 space-y-1 text-sm text-[#d8d0c3]">
                     {ingredient.recipes.map((recipe, index) => (
                       <li key={`${recipe.dishName}-${index}`}>
-                        {recipe.dishName} ·                         {recipe.quantityPerDish}{" "}
+                        {recipe.dishName} ·{" "}
+                        {formatDisplayedQuantity(
+                          recipe.quantityPerDish,
+                          recipe.quantityUnit,
+                        )}{" "}
                         {unitLabels[recipe.quantityUnit]} / porcion
                       </li>
                     ))}

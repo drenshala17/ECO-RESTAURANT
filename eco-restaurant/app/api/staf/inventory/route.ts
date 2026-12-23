@@ -41,7 +41,7 @@ function jsonResponse(
   });
 }
 
-async function authorizeChef(
+async function authorizeInventoryStaff(
   request: NextRequest,
 ): Promise<
   | { staff: StaffSessionUser; response: null }
@@ -52,7 +52,7 @@ async function authorizeChef(
     return {
       staff: null,
       response: jsonResponse(
-        { success: false, error: "Duhet të kyçeni si kuzhinier." },
+        { success: false, error: "Duhet të kyçeni si pronar ose kuzhinier." },
         401,
       ),
     };
@@ -62,7 +62,7 @@ async function authorizeChef(
   try {
     staff = await findAndRenewStaffSession(token);
   } catch (error) {
-    console.error("Gabim gjatë verifikimit të sesionit të kuzhinierit:", error);
+    console.error("Gabim gjatë verifikimit të sesionit të stafit:", error);
     return {
       staff: null,
       response: jsonResponse(
@@ -82,11 +82,11 @@ async function authorizeChef(
     };
   }
 
-  if (staff.role !== "chef") {
+  if (staff.role !== "chef" && staff.role !== "owner") {
     return {
       staff: null,
       response: jsonResponse(
-        { success: false, error: "Vetëm kuzhinierët mund të menaxhojnë inventarin." },
+        { success: false, error: "Vetëm pronarët dhe kuzhinierët mund të menaxhojnë inventarin." },
         403,
       ),
     };
@@ -124,7 +124,7 @@ function parseRecipes(recipesJson: string): RecipeRow[] {
 }
 
 export async function GET(request: NextRequest) {
-  const authorization = await authorizeChef(request);
+  const authorization = await authorizeInventoryStaff(request);
   if (authorization.response) {
     return authorization.response;
   }
@@ -170,7 +170,7 @@ export async function GET(request: NextRequest) {
       200,
     );
   } catch (error) {
-    console.error("Gabim gjatë leximit të inventarit të kuzhinës:", error);
+    console.error("Gabim gjatë leximit të inventarit:", error);
     return jsonResponse(
       { success: false, error: "Inventari nuk mund të ngarkohej." },
       500,
@@ -179,7 +179,7 @@ export async function GET(request: NextRequest) {
 }
 
 export async function PATCH(request: NextRequest) {
-  const authorization = await authorizeChef(request);
+  const authorization = await authorizeInventoryStaff(request);
   if (authorization.response) {
     return authorization.response;
   }
@@ -231,6 +231,10 @@ export async function PATCH(request: NextRequest) {
        SET stock_quantity = $2::numeric,
            updated_at = clock_timestamp()
        WHERE id = $1::uuid
+         AND (
+           unit <> 'piece'
+           OR $2::numeric = TRUNC($2::numeric)
+         )
        RETURNING id::text AS id,
                  name,
                  stock_quantity::text AS quantity,
@@ -240,6 +244,23 @@ export async function PATCH(request: NextRequest) {
     const ingredient = updatedIngredients[0];
 
     if (!ingredient) {
+      const existingIngredients = await executeQuery<{ unit: InventoryUnit }>(
+        `SELECT unit
+         FROM ingredients
+         WHERE id = $1::uuid`,
+        [body.ingredientId],
+      );
+
+      if (existingIngredients[0]?.unit === "piece") {
+        return jsonResponse(
+          {
+            success: false,
+            error: "Sasia e përbërësit duhet të jetë numër i plotë.",
+          },
+          400,
+        );
+      }
+
       return jsonResponse(
         { success: false, error: "Përbërësi nuk u gjet." },
         404,

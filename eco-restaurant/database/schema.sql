@@ -17,6 +17,7 @@ CREATE TABLE users (
   email VARCHAR(255) NOT NULL,
   password_hash TEXT NOT NULL,
   role user_role NOT NULL DEFAULT 'client',
+  delivery_address VARCHAR(500),
   is_active BOOLEAN NOT NULL DEFAULT TRUE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -73,6 +74,7 @@ CREATE TABLE orders (
   client_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
   fulfillment_type TEXT NOT NULL DEFAULT 'standard'
     CHECK (fulfillment_type IN ('standard', 'delivery')),
+  delivery_address VARCHAR(500),
   status order_status NOT NULL DEFAULT 'pending',
   total_amount DECIMAL(10, 2) NOT NULL DEFAULT 0 CHECK (total_amount >= 0),
   idempotency_key UUID,

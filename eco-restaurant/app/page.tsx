@@ -77,6 +77,7 @@ type OrderStatus = (typeof ORDER_STATUSES)[number];
 
 type ModalView =
   | "closed"
+  | "details"
   | "options"
   | "register"
   | "login"
@@ -276,6 +277,10 @@ function HomeContent() {
   const [isSubmittingOrder, setIsSubmittingOrder] = useState(false);
   const [requiresLogin, setRequiresLogin] = useState(false);
   const [orderError, setOrderError] = useState("");
+  const [deliveryAddressDraft, setDeliveryAddressDraft] = useState<{
+    clientId: string;
+    value: string;
+  } | null>(null);
   const [orderRetryAfterSeconds, setOrderRetryAfterSeconds] = useState(0);
   const [orderResult, setOrderResult] = useState<OrderResult | null>(null);
   const [isCancellingOrder, setIsCancellingOrder] = useState(false);
@@ -298,6 +303,12 @@ function HomeContent() {
   const cancellationOrderStatus = orderResult?.status ?? null;
   const clientUserId =
     clientSession.user?.role === "client" ? clientSession.user.id : null;
+  const deliveryAddress =
+    deliveryAddressDraft?.clientId === clientUserId
+      ? deliveryAddressDraft.value
+      : clientSession.user?.role === "client"
+        ? (clientSession.user.delivery_address ?? "")
+        : "";
   const cartItemCount = cart.reduce((total, item) => total + item.quantity, 0);
   const cartTotalCents = cart.reduce((total, item) => {
     const price = Number(item.dish.price);
@@ -635,6 +646,22 @@ function HomeContent() {
       : selectedCategory === favoritesCategoryLabel
         ? dishes.filter((dish) => favoriteDishIds.includes(dish.id))
         : dishes.filter((dish) => dish.category === selectedCategory);
+
+  function openDishDetails(dish: Dish) {
+    setSelectedDish(dish);
+    setOrderError("");
+    setModalMessage("");
+    setModalView("details");
+  }
+
+  function handleQuickAddToCart(dish: Dish) {
+    if (formatPrice(dish.price) === null) {
+      return;
+    }
+
+    dispatchCart({ type: "add", dish });
+  }
+
   function handleOrder(dish: Dish) {
     if (formatPrice(dish.price) === null) {
       return;
@@ -771,6 +798,17 @@ function HomeContent() {
       return;
     }
 
+    const normalizedDeliveryAddress = deliveryAddress.trim();
+    if (
+      fulfillmentType === "delivery" &&
+      (!normalizedDeliveryAddress ||
+        Array.from(normalizedDeliveryAddress).length > 500 ||
+        normalizedDeliveryAddress.includes("\0"))
+    ) {
+      setOrderError("Shkruani një adresë të vlefshme për dorëzim (1-500 karaktere).");
+      return;
+    }
+
     const orderRequest = {
       items: cart
         .map((item) => ({
@@ -781,6 +819,9 @@ function HomeContent() {
           left.dishId < right.dishId ? -1 : left.dishId > right.dishId ? 1 : 0,
         ),
       fulfillmentType,
+      ...(fulfillmentType === "delivery"
+        ? { deliveryAddress: normalizedDeliveryAddress }
+        : {}),
     };
     const fingerprint = JSON.stringify(orderRequest);
     const pendingRequest = getPendingOrderRequest(
@@ -1179,9 +1220,15 @@ function HomeContent() {
             {visibleDishes.map((dish) => (
               <article
                 key={dish.id}
-                className="group flex min-h-40 overflow-hidden rounded-2xl border border-[#3b3731] bg-[#1a1815] transition hover:border-[#c6a15b]/70"
+                className="group relative flex min-h-40 overflow-hidden rounded-2xl border border-[#3b3731] bg-[#1a1815] transition hover:border-[#c6a15b]/70"
               >
-                <div className="flex min-w-0 flex-1 flex-col justify-between p-4 sm:p-5">
+                <button
+                  type="button"
+                  onClick={() => openDishDetails(dish)}
+                  aria-label={`Shiko detajet e ${dish.name}`}
+                  className="absolute inset-0 z-10 rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#c6a15b]"
+                />
+                <div className="pointer-events-none relative z-20 flex min-w-0 flex-1 flex-col justify-between p-4 sm:p-5">
                   <div>
                     <div className="flex items-start justify-between gap-2">
                       <span className="text-[9px] font-semibold uppercase tracking-[0.18em] text-[#c6a15b]">
@@ -1189,7 +1236,10 @@ function HomeContent() {
                       </span>
                       <button
                         type="button"
-                        onClick={() => void toggleFavorite(dish.id)}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          void toggleFavorite(dish.id);
+                        }}
                         disabled={pendingFavoriteIds.includes(dish.id)}
                         aria-label={
                           favoriteDishIds.includes(dish.id)
@@ -1197,7 +1247,7 @@ function HomeContent() {
                             : `Shto ${dish.name} te Favoritet`
                         }
                         aria-pressed={favoriteDishIds.includes(dish.id)}
-                        className={`-mt-2 -mr-2 flex size-10 shrink-0 items-center justify-center rounded-full text-2xl transition focus:outline-none focus:ring-2 focus:ring-[#c6a15b] disabled:cursor-wait disabled:opacity-60 ${
+                        className={`pointer-events-auto -mt-2 -mr-2 flex size-10 shrink-0 items-center justify-center rounded-full text-2xl transition focus:outline-none focus:ring-2 focus:ring-[#c6a15b] disabled:cursor-wait disabled:opacity-60 ${
                           favoriteDishIds.includes(dish.id)
                             ? "text-[#e2c47f]"
                             : "text-[#a9a39a] hover:text-[#e2c47f]"
@@ -1215,20 +1265,24 @@ function HomeContent() {
                       {dish.description}
                     </p>
                   </div>
-                  <span className="mt-4 text-sm font-semibold text-[#c6a15b]">
-                    {formatPrice(dish.price) ?? "Çmimi nuk është caktuar"}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => handleOrder(dish)}
-                    disabled={formatPrice(dish.price) === null}
-                    className="mt-4 w-full rounded-lg border border-[#c6a15b] px-3 py-2 text-xs font-semibold uppercase tracking-[0.16em] text-[#c6a15b] transition hover:bg-[#c6a15b] hover:text-[#11100e] focus:outline-none focus:ring-2 focus:ring-[#c6a15b] focus:ring-offset-2 focus:ring-offset-[#1a1815] disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent disabled:hover:text-[#c6a15b]"
-                    aria-label={`Shto ${dish.name} në shportë`}
-                  >
-                    <span aria-hidden="true">+</span> Shto në shportë
-                  </button>
+                  <div className="mt-4 flex items-center justify-between gap-3">
+                    <span className="text-sm font-semibold text-[#c6a15b]">
+                      {formatPrice(dish.price) ?? "Çmimi nuk është caktuar"}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        handleOrder(dish);
+                      }}
+                      disabled={formatPrice(dish.price) === null}
+                      className="pointer-events-auto rounded-lg bg-[#c6a15b] px-4 py-2 text-xs font-semibold uppercase tracking-[0.14em] text-[#11100e] transition hover:bg-[#d8b976] focus:outline-none focus:ring-2 focus:ring-[#c6a15b] focus:ring-offset-2 focus:ring-offset-[#1a1815] disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      Porosit
+                    </button>
+                  </div>
                 </div>
-                <div className="relative order-2 w-32 shrink-0 overflow-hidden bg-[#2a2722] sm:w-36">
+                <div className="pointer-events-none relative order-2 w-32 shrink-0 overflow-hidden bg-[#2a2722] sm:w-36">
                   {dish.image ? (
                     <img
                       src={dish.image}
@@ -1240,6 +1294,18 @@ function HomeContent() {
                       Foto nuk është e disponueshme
                     </div>
                   )}
+                  <button
+                    type="button"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      handleQuickAddToCart(dish);
+                    }}
+                    disabled={formatPrice(dish.price) === null}
+                    className="pointer-events-auto absolute right-2 top-2 z-30 flex size-9 items-center justify-center rounded-full border border-[#c6a15b] bg-[#11100e]/90 text-xl leading-none text-[#c6a15b] shadow-lg transition hover:bg-[#c6a15b] hover:text-[#11100e] focus:outline-none focus:ring-2 focus:ring-[#f5efe4] disabled:cursor-not-allowed disabled:opacity-50"
+                    aria-label={`Shto ${dish.name} në shportë`}
+                  >
+                    <span aria-hidden="true">+</span>
+                  </button>
                 </div>
               </article>
             ))}
@@ -1262,7 +1328,8 @@ function HomeContent() {
       </footer>
 
       {selectedDish &&
-        formatPrice(selectedDish.price) !== null &&
+        (modalView === "details" ||
+          formatPrice(selectedDish.price) !== null) &&
         modalView !== "closed" && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/75 px-4 py-6 backdrop-blur-sm sm:px-6"
@@ -1287,15 +1354,70 @@ function HomeContent() {
 
             <div className="pr-10">
               <p className="text-[10px] font-semibold uppercase tracking-[0.3em] text-[#c6a15b]">
-                Porosia juaj
+                {modalView === "details" ? "Menuja" : "Porosia juaj"}
               </p>
               <h2
                 id="order-modal-title"
                 className="mt-3 text-2xl font-light tracking-tight text-[#f5efe4] sm:text-3xl"
               >
-                Shporta
+                {modalView === "details" ? "Detajet e ushqimit" : "Shporta"}
               </h2>
             </div>
+
+            {modalView === "details" && (
+              <div className="mt-7 space-y-5">
+                {selectedDish.image ? (
+                  <img
+                    src={selectedDish.image}
+                    alt={selectedDish.imageAlt}
+                    className="max-h-64 w-full rounded-2xl object-cover"
+                  />
+                ) : (
+                  <div className="flex h-48 items-center justify-center rounded-2xl bg-[#2a2722] text-sm text-[#a9a39a]">
+                    Foto nuk është e disponueshme
+                  </div>
+                )}
+                <div className="flex items-start justify-between gap-4">
+                  <div>
+                    <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-[#c6a15b]">
+                      {selectedDish.category}
+                    </p>
+                    <h3 className="mt-2 text-2xl font-medium text-[#f5efe4]">
+                      {selectedDish.name}
+                    </h3>
+                  </div>
+                  <span className="shrink-0 pt-1 text-sm font-semibold text-[#c6a15b]">
+                    {formatPrice(selectedDish.price) ??
+                      "Çmimi nuk është caktuar"}
+                  </span>
+                </div>
+                <div>
+                  <p className="text-xs font-semibold uppercase tracking-[0.14em] text-[#d8d0c3]">
+                    Përshkrimi
+                  </p>
+                  <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-[#a9a39a]">
+                    {selectedDish.description ||
+                      "Nuk ka përshkrim të disponueshëm."}
+                  </p>
+                </div>
+                <dl className="rounded-xl border border-[#4b4439] bg-[#11100e] px-4 py-3">
+                  <div className="flex justify-between gap-3 text-sm">
+                    <dt className="text-[#a9a39a]">Kategoria</dt>
+                    <dd className="text-right text-[#f5efe4]">
+                      {selectedDish.category}
+                    </dd>
+                  </div>
+                </dl>
+                <button
+                  type="button"
+                  onClick={() => handleOrder(selectedDish)}
+                  disabled={formatPrice(selectedDish.price) === null}
+                  className="w-full rounded-xl bg-[#c6a15b] px-5 py-3.5 text-sm font-semibold text-[#11100e] transition hover:bg-[#d8b976] disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  Porosit
+                </button>
+              </div>
+            )}
 
             {modalView === "options" && (
               <div className="mt-7 space-y-4">
@@ -1463,6 +1585,34 @@ function HomeContent() {
                             )}
                           </div>
                         </fieldset>
+                        {fulfillmentType === "delivery" && (
+                          <div className="space-y-2">
+                            <label
+                              htmlFor="delivery-address"
+                              className="block text-xs font-medium uppercase tracking-[0.14em] text-[#d8d0c3]"
+                            >
+                              Adresa e dorëzimit
+                            </label>
+                            <textarea
+                              id="delivery-address"
+                              value={deliveryAddress}
+                              onChange={(event) =>
+                                setDeliveryAddressDraft({
+                                  clientId: clientSession.user!.id,
+                                  value: event.currentTarget.value,
+                                })
+                              }
+                              maxLength={500}
+                              rows={3}
+                              required
+                              autoComplete="street-address"
+                              className="w-full resize-y rounded-xl border border-[#5d5549] bg-[#11100e] px-4 py-3 text-sm text-[#f5efe4] outline-none transition focus:border-[#c6a15b]"
+                            />
+                            <p className="text-xs text-[#a9a39a]">
+                              Adresa ruhet në profil për porositë e ardhshme.
+                            </p>
+                          </div>
+                        )}
                         <button
                           type="button"
                           onClick={() => void handleConfirmOrder()}

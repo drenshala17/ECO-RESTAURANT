@@ -1,4 +1,5 @@
 import Link from "next/link";
+import InventoryPanel from "../../inventory-panel";
 
 export default function OwnerInventoryPage() {
   return (
@@ -18,10 +19,11 @@ export default function OwnerInventoryPage() {
             Inventari
           </h1>
           <p className="mt-4 text-sm leading-6 text-[#a9a39a]">
-            Menaxhimi i inventarit është në zhvillim dhe do të jetë i
-            disponueshëm në një përditësim të ardhshëm.
+            Shikoni dhe përditësoni sasitë e përbërësve në inventarin e
+            përbashkët me panelin e kuzhinierit.
           </p>
         </section>
+        <InventoryPanel />
       </div>
     </main>
   );

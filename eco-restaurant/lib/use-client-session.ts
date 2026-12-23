@@ -8,6 +8,7 @@ export type ClientSessionUser = {
   last_name: string;
   email: string;
   role: "client" | "owner";
+  delivery_address?: string | null;
 };
 
 type SessionResponse = {
@@ -36,6 +37,9 @@ function isClientSessionUser(value: unknown): value is ClientSessionUser {
     typeof value.first_name === "string" &&
     typeof value.last_name === "string" &&
     typeof value.email === "string" &&
+    (value.delivery_address === undefined ||
+      value.delivery_address === null ||
+      typeof value.delivery_address === "string") &&
     (value.role === "client" || value.role === "owner")
   );
 }
