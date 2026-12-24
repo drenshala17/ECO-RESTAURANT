@@ -63,6 +63,16 @@ const statusLabels: Record<OrderStatus, string> = {
   cancelled: "E anuluar",
 };
 
+const orderFilters: { label: string; value: OrderStatus | "all" }[] = [
+  { label: "Të gjitha", value: "all" },
+  { label: "Në pritje", value: "pending" },
+  { label: "Të pranuara", value: "confirmed" },
+  { label: "Në përgatitje", value: "preparing" },
+  { label: "Gati", value: "ready" },
+  { label: "Të përfunduara", value: "completed" },
+  { label: "Të anuluara", value: "cancelled" },
+];
+
 const fulfillmentTypeLabels: Record<FulfillmentType, string> = {
   standard: "Marrje në lokal",
   delivery: "Delivery",
@@ -166,6 +176,8 @@ function formatDateTime(value: string): string {
 
 export default function ChefOrdersPanel() {
   const [orders, setOrders] = useState<KitchenOrder[]>([]);
+  const [selectedStatus, setSelectedStatus] =
+    useState<OrderStatus | "all">("all");
   const [orderCounts, setOrderCounts] = useState<OrderCounts>(initialOrderCounts);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
@@ -173,6 +185,15 @@ export default function ChefOrdersPanel() {
   const [updatingOrderId, setUpdatingOrderId] = useState<string | null>(null);
   const requestInFlight = useRef(false);
   const latestRequestId = useRef(0);
+
+  const visibleOrders =
+    selectedStatus === "all"
+      ? orders
+      : orders.filter((order) => order.status === selectedStatus);
+  const visibleStatusSections =
+    selectedStatus === "all"
+      ? statusSections
+      : statusSections.filter((section) => section.status === selectedStatus);
 
   const refreshOrders = useCallback(async () => {
     if (requestInFlight.current) {
@@ -372,13 +393,41 @@ export default function ChefOrdersPanel() {
         </p>
       )}
 
+      {!isLoading && (
+        <div
+          aria-label="Filtro sipas statusit"
+          className="mb-5 flex flex-wrap gap-2"
+          role="group"
+        >
+          {orderFilters.map((filter) => (
+            <button
+              key={filter.value}
+              type="button"
+              aria-pressed={selectedStatus === filter.value}
+              onClick={() => setSelectedStatus(filter.value)}
+              className={`rounded-full border px-3 py-2 text-xs transition ${
+                selectedStatus === filter.value
+                  ? "border-[#c6a15b] bg-[#c6a15b]/15 text-[#f5efe4]"
+                  : "border-[#4b4439] text-[#a9a39a] hover:border-[#c6a15b]/60 hover:text-[#f5efe4]"
+              }`}
+            >
+              {filter.label}
+            </button>
+          ))}
+        </div>
+      )}
+
       {isLoading ? (
         <p className="rounded-xl border border-dashed border-[#5d5549] px-4 py-6 text-sm text-[#a9a39a]">
           Duke ngarkuar porositë...
         </p>
+      ) : selectedStatus !== "all" && visibleOrders.length === 0 ? (
+        <p className="rounded-2xl border border-dashed border-[#5d5549] px-5 py-6 text-sm text-[#a9a39a]">
+          Nuk ka porosi me këtë status.
+        </p>
       ) : (
         <div className="grid gap-5 xl:grid-cols-2">
-          {statusSections.map((section) => {
+          {visibleStatusSections.map((section) => {
             const sectionOrders = orders.filter(
               (order) => order.status === section.status,
             );

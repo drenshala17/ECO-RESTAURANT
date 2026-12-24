@@ -12,6 +12,7 @@ import StaffLogoutButton from "../kuzhinier/logout-button";
 const ownerLinks = [
   { href: "/staf/pronari", label: "Dashboard" },
   { href: "/staf/pronari/porosite", label: "Porositë" },
+  { href: "/staf/pronari/menuja", label: "Menuja" },
   { href: "/staf/pronari/statistikat", label: "Statistikat" },
   { href: "/staf/pronari/inventari", label: "Inventari" },
 ] as const;
@@ -69,7 +70,7 @@ async function OwnerLayoutContent({
           <StaffLogoutButton />
           <nav
             aria-label="Navigimi i pronarit"
-            className="grid w-full grid-cols-2 gap-2 sm:grid-cols-4"
+            className="grid w-full grid-cols-2 gap-2 sm:grid-cols-5"
           >
             {ownerLinks.map((link) => (
               <Link
